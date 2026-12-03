@@ -28,6 +28,44 @@ let desktopBoard;
 let dictation;
 let notices;
 const activeNotifications = new Set();
+const unseenNotices = new Set();
+const badgeImages = new Map();
+
+function noticeInForeground() {
+  return [mainWindow, settingsWindow].some(window => window && !window.isDestroyed() && window.isFocused());
+}
+
+function refreshNoticeIcon() {
+  const tone = Number(unseenNotices.has('question')) + 2 * Number(unseenNotices.has('message'));
+  if (!badgeImages.has(tone)) {
+    const size = 64;
+    const source = nativeImage.createFromPath(icon).resize({ width: size, height: size });
+    const canvas = Buffer.from(source.toBitmap());
+    const tones = [[2, 64, 83, 239], [1, 74, 184, 245]].filter(([mask]) => tone & mask);
+    for (const [index, [, blue, green, red]] of tones.entries()) {
+      const radius = tones.length === 2 ? 8 : 10;
+      const right = size - radius - 1 - index * (2 * radius + 2);
+      const top = radius + 1;
+      for (let dy = -radius; dy <= radius; dy++) for (let dx = -radius; dx <= radius; dx++) {
+        const distance = dx * dx + dy * dy;
+        if (distance > radius * radius) continue;
+        const offset = ((top + dy) * size + right + dx) * 4;
+        const inside = distance <= (radius - 2) ** 2;
+        canvas.set(inside ? [blue, green, red, 255] : [28, 22, 19, 255], offset);
+      }
+    }
+    badgeImages.set(tone, tone ? nativeImage.createFromBitmap(canvas, { width: size, height: size }) : source);
+  }
+  const image = badgeImages.get(tone);
+  tray?.setImage(image.resize({ width: 22, height: 22 }));
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setIcon(image);
+}
+
+function clearNotices() {
+  unseenNotices.clear();
+  refreshNoticeIcon();
+  for (const notification of activeNotifications) notification.close();
+}
 
 function configureWindowsNotices() {
   if (process.platform !== 'win32') return;
@@ -39,8 +77,15 @@ function configureWindowsNotices() {
 }
 
 function showNotice(event) {
+  if (noticeInForeground()) return;
+  const kind = event.kind === 'question' ? 'question' : 'message';
+  if (!unseenNotices.has(kind)) {
+    unseenNotices.add(kind);
+    refreshNoticeIcon();
+  }
+  if (!Notification.isSupported()) return;
   const notification = new Notification({
-    title: event.kind === 'question' ? '会话等你回答' : '会话已完成',
+    title: event.kind === 'question' ? '会话等你回答' : event.kind === 'completed' ? '会话已完成' : '会话有新消息',
     body: String(event.title || 'lovod-lookout').replace(/[\r\n]+/g, ' ').slice(0, 140),
     icon,
   });
@@ -151,6 +196,7 @@ function showMain() {
     return;
   }
   mainWindow = boardWindow(localOrigin);
+  mainWindow.on('focus', clearNotices);
   mainWindow.on('close', event => {
     dictation?.cancel();
     if (!quitting && tray) { event.preventDefault(); mainWindow.hide(); }
@@ -165,6 +211,7 @@ function showSyncSetup() {
     webPreferences: { preload: join(resources, 'sync-preload.cjs') },
   }));
   settingsWindow.setMenu(null);
+  settingsWindow.on('focus', clearNotices);
   settingsWindow.webContents.on('will-navigate', event => event.preventDefault());
   settingsWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   settingsWindow.once('ready-to-show', () => settingsWindow.show());
@@ -254,24 +301,22 @@ async function start() {
       throw new Error('请在本机桌面看板内操作。');
     }
   }
-  const noticeSupported = Notification.isSupported();
-  if (noticeSupported) {
-    notices = await desktopNotices(stateDirectory, async () => {
-      const snapshot = await probe(localOrigin, '/api/v2/snapshot');
-      return snapshot.tasks;
-    }, showNotice);
-  }
+  notices = await desktopNotices(stateDirectory, async () => {
+    const snapshot = await probe(localOrigin, '/api/v2/snapshot');
+    return snapshot.tasks;
+  }, showNotice, noticeInForeground);
   ipcMain.handle('lookout:notices-read', event => {
     validateBoardWindow(event);
-    return { available: noticeSupported, preferences: notices?.read() };
+    return { available: true, preferences: notices.read() };
   });
   ipcMain.handle('lookout:notices-save', async (event, value) => {
     validateBoardWindow(event);
-    if (!notices) throw new Error('当前系统不支持桌面通知。');
     if (!value || ['enabled', 'question', 'completed'].some(key => typeof value[key] !== 'boolean')) {
       throw new Error('无效的提醒设置。');
     }
-    return { available: true, preferences: await notices.save(value) };
+    const preferences = await notices.save(value);
+    if (!preferences.enabled) clearNotices();
+    return { available: true, preferences };
   });
   ipcMain.handle('lookout:failures-read', event => {
     validateBoardWindow(event);

@@ -28,15 +28,18 @@ export function createNoticeTracker() {
       seenDevices.set(device, observedAt);
       const question = task.questionKey ?? (task.waiting?.reason === 'question' ? task.statusSince ?? true : undefined);
       const completedAt = task.turnOutcome === 'done' && Number.isFinite(task.turn?.endedAt) ? task.turn.endedAt : 0;
+      const messageAt = Number.isFinite(task.messageAt) ? task.messageAt : 0;
+      const replyAt = Math.max(messageAt, completedAt);
+      const priorReply = before?.replyAt || lastSeen || 0;
       if (lastSeen !== undefined && question !== undefined && question !== before?.question) {
         events.push({ taskId: task.id, title: task.title, kind: 'question' });
       }
-      if (completedAt > (before?.completedAt ?? lastSeen ?? Infinity)) {
-        events.push({ taskId: task.id, title: task.title, kind: 'completed' });
+      if (lastSeen !== undefined && replyAt > priorReply) {
+        events.push({ taskId: task.id, title: task.title, kind: completedAt >= messageAt ? 'completed' : 'message' });
       }
       next.set(task.id, {
         question: question ?? (before?.question === true ? undefined : before?.question),
-        completedAt: Math.max(completedAt, before?.completedAt ?? 0),
+        replyAt: Math.max(replyAt, priorReply),
       });
     }
     known = next;

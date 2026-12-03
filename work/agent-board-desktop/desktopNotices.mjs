@@ -2,7 +2,7 @@ import { readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createNoticeTracker, defaultNoticePreferences, noticePreferences } from './sessionNotices.mjs';
 
-export async function desktopNotices(directory, readTasks, display) {
+export async function desktopNotices(directory, readTasks, display, isForeground) {
   const file = join(directory, 'notification-settings.json');
   let preferences = await readFile(file, 'utf8').then(text => noticePreferences(JSON.parse(text))).catch(() => defaultNoticePreferences);
   let tracker = createNoticeTracker();
@@ -19,9 +19,11 @@ export async function desktopNotices(directory, readTasks, display) {
         try {
           const tasks = await readTasks();
           if (generation !== version || stopped || !Array.isArray(tasks)) return;
-          for (const event of tracker(tasks)) if (preferences[event.kind]) display(event);
+          for (const event of tracker(tasks)) {
+            if (!isForeground() && preferences[event.kind === 'question' ? 'question' : 'completed']) display(event);
+          }
         } catch { /* Continue after a temporary collector or notification error. */ }
-        finally { if (generation === version) schedule(3500); }
+        finally { if (generation === version) schedule(isForeground() ? 3500 : 10_000); }
       }, delay);
     }
   }

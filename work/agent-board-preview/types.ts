@@ -43,6 +43,7 @@ export type Task = Pick<Activity, 'goal' | 'plan' | 'current' | 'lastMessage' | 
   statusSince?: number; statusBasis?: string; waiting?: Waiting; headline: string; headlineSource: 'llm' | 'rules'; stage?: TaskStage; updatedAt: number;
   turnOutcome?: Activity['outcome'];
   questionKey?: string;
+  messageAt?: number;
 };
 export type Snapshot = {
   generatedAt: number; summarizer: {

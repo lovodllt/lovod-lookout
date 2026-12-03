@@ -124,6 +124,7 @@ export function compactSnapshot(raw: unknown): Snapshot {
     stats: Object.assign(newStats(), task.stats), tokens: compactTokens(task.tokens),
     waiting: task.waiting && { reason: task.waiting.reason },
     questionKey: label(task.questionKey, 180),
+    messageAt: typeof task.messageAt === 'number' && Number.isSafeInteger(task.messageAt) && task.messageAt > 0 ? task.messageAt : undefined,
   }));
   return {
     generatedAt: Date.now(), summarizer: source.summarizer?.mode === 'llm' ? { mode: 'llm' } : { mode: 'rules' },

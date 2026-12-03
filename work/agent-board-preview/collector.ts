@@ -42,17 +42,17 @@ const surface: Record<string, string> = { desktop: '桌面端', terminal: 'CLI',
 const generatedWorkspaces = resolve(homedir(), 'Documents/Codex');
 const statuses: TaskStatus[] = ['needs-you', 'working', 'failed', 'idle', 'unknown', 'finished'];
 let sessions = new Map<string, Session>();
-type RoundDetails = Pick<Activity, 'depth' | 'stats' | 'files' | 'tokens' | 'turn' | 'outcome'>;
+type RoundDetails = Pick<Activity, 'depth' | 'stats' | 'files' | 'tokens' | 'turn' | 'outcome' | 'lastMessage'>;
 const rememberedRounds = new Map<string, { lastWriteAt: number | null; details: RoundDetails }>();
 let loggedFailure = '';
 
 function rememberRound(session: Session, activity: Activity) {
-  const { depth, stats, files, tokens, turn, outcome } = activity;
+  const { depth, stats, files, tokens, turn, outcome, lastMessage } = activity;
   if (depth === 'session-only') return;
   const lastWriteAt = session.lastWriteAt ?? session.startedAt;
   const previous = rememberedRounds.get(session.id);
   if (!previous || (lastWriteAt ?? 0) >= (previous.lastWriteAt ?? 0)) {
-    rememberedRounds.set(session.id, { lastWriteAt, details: { depth, stats, files, tokens, turn, outcome } });
+    rememberedRounds.set(session.id, { lastWriteAt, details: { depth, stats, files, tokens, turn, outcome, lastMessage } });
   }
 }
 
@@ -81,6 +81,7 @@ function asTask(session: BoardSession, parsed?: Activity): Task {
     project: projectless ? undefined : session.project || undefined, cwd: session.cwd || undefined, updatedAt: sessionUpdatedAt(session), status,
     statusSince, statusBasis, waiting, goal: parsed?.goal, plan: parsed?.plan, current, lastMessage: parsed?.lastMessage, turn: details?.turn,
     turnOutcome: details?.outcome, questionKey: status !== 'finished' && status !== 'failed' ? pendingQuestion?.id : undefined,
+    messageAt: details?.lastMessage?.at,
     stats: details?.stats ?? newStats(), files: details?.files, tokens: details?.tokens,
     depth: details?.depth ?? 'session-only', headline: rulesHeadline(status, headlineActivity, waiting, title), headlineSource: 'rules', stage: rulesStage(status, parsed, waiting),
   };

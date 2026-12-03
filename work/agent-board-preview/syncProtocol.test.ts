@@ -12,7 +12,7 @@ test('sync snapshot shares progress while deferring chat and local file context'
       goal: 'private goal', lastMessage: { text: 'private chat' }, cwd: '/private',
       files: [{ path: '/private/test.ts', op: 'modify' }], stats: { filesChanged: 1 },
       current: { command: 'private command' }, waiting: { reason: 'question', text: 'private question' },
-      questionKey: 'question-1', turnOutcome: 'done', turn: { startedAt: 1, endedAt: 2 },
+      questionKey: 'question-1', messageAt: 2, turnOutcome: 'done', turn: { startedAt: 1, endedAt: 2 },
       tokens: { input: 4_200_000, output: 8_200, contextPct: 62, raw: 'private' },
     }],
   });
@@ -21,6 +21,7 @@ test('sync snapshot shares progress while deferring chat and local file context'
   assert.equal(result.tasks[0].stats.filesChanged, 1);
   assert.deepEqual(result.tasks[0].waiting, { reason: 'question' });
   assert.equal(compactSnapshot(result).tasks[0].questionKey, 'question-1');
+  assert.equal(compactSnapshot(result).tasks[0].messageAt, 2);
   assert.equal(result.tasks[0].turnOutcome, 'done');
   assert.equal(result.tasks[0].turn.endedAt, 2);
   assert.equal(result.tasks[0].attachedTo, 'codex:parent');

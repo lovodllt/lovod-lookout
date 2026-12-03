@@ -65,6 +65,7 @@ export type Task = {
   turn?: { startedAt: number; endedAt?: number; index?: number };
   turnOutcome?: "done" | "failed" | "aborted";
   questionKey?: string;
+  messageAt?: number;
   stats: {
     commands: number; commandsFailed: number;
     filesChanged: number; toolCalls: number; subagents: number; searches: number;

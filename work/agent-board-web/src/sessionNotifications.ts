@@ -1,10 +1,10 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import {
-  createNoticeTracker, defaultNoticePreferences, noticePreferences, type NoticeEvent, type NoticePreferences,
+  defaultNoticePreferences, noticePreferences, type NoticePreferences,
 } from "../../agent-board-desktop/sessionNotices.mjs";
-import { ANDROID } from "./boardTransport";
-import type { Task } from "./types";
+import { ANDROID, savedSyncAddress } from "./boardTransport";
+import type { Snapshot } from "./types";
 
 export type NotificationStatus = {
   available: boolean;
@@ -25,7 +25,8 @@ declare global {
 const nativeNotices = registerPlugin<{
   status(): Promise<{ granted: boolean }>;
   request(): Promise<{ granted: boolean }>;
-  show(event: NoticeEvent): Promise<void>;
+  configure(options: NoticePreferences & { origin: string }): Promise<void>;
+  observe(options: { origin: string; generatedAt: number; tasks: unknown[] }): Promise<void>;
 }>("LookoutNotifications");
 const preferenceKey = "lookout-notification-preferences";
 const androidNotices = ANDROID && Capacitor.isPluginAvailable("LookoutNotifications");
@@ -36,6 +37,7 @@ export async function readNotifications(): Promise<NotificationStatus> {
   let preferences = defaultNoticePreferences;
   try { preferences = noticePreferences(JSON.parse(localStorage.getItem(preferenceKey) ?? "null")); }
   catch { /* Recover with defaults if storage is unreadable. */ }
+  await nativeNotices.configure({ ...preferences, origin: savedSyncAddress() });
   return { available: true, preferences, permissionBlocked: preferences.enabled && !(await nativeNotices.status()).granted };
 }
 
@@ -45,22 +47,18 @@ export async function saveNotifications(preferences: NoticePreferences, requestP
   if (requestPermission && !(await nativeNotices.request()).granted) {
     throw new Error("请在安卓系统设置中允许 LOVOD-Lookout 发送通知。");
   }
+  await nativeNotices.configure({ ...preferences, origin: savedSyncAddress() });
   localStorage.setItem(preferenceKey, JSON.stringify(preferences));
   return { available: true, preferences, permissionBlocked: preferences.enabled && !(await nativeNotices.status()).granted };
 }
 
-export function useAndroidNotices(tasks: Task[] | undefined, status: NotificationStatus | undefined) {
-  const tracker = useRef<ReturnType<typeof createNoticeTracker> | null>(null);
+export function useAndroidNotices(snapshot: Snapshot | undefined, status: NotificationStatus | undefined) {
   useEffect(() => {
-    const preferences = status?.preferences;
-    if (!androidNotices || !preferences?.enabled || status?.permissionBlocked) {
-      tracker.current = null;
-      return;
-    }
-    if (!tasks || document.visibilityState === "hidden") return;
-    tracker.current ??= createNoticeTracker();
-    for (const event of tracker.current(tasks)) {
-      if (preferences[event.kind]) void nativeNotices.show(event).catch(() => {});
-    }
-  }, [tasks, status]);
+    if (!androidNotices || !snapshot || !status?.preferences?.enabled || status.permissionBlocked) return;
+    const tasks = snapshot.tasks.map(({ id, title, deviceId, deviceOnline, questionKey, statusSince, waiting, turn, turnOutcome }) => ({
+      id, title, deviceId, deviceOnline, questionKey, statusSince, waiting: waiting && { reason: waiting.reason }, turnOutcome,
+      turn: turn && { endedAt: turn.endedAt },
+    }));
+    void nativeNotices.observe({ origin: savedSyncAddress(), generatedAt: snapshot.generatedAt, tasks }).catch(() => {});
+  }, [snapshot, status]);
 }

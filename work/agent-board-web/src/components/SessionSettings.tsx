@@ -139,7 +139,7 @@ export function SessionSettings({ preferences, voiceInput, voiceStatusError, onV
       <p className="api-note">{notificationsError ? "无法读取提醒设置，请重新打开设置。"
         : !notifications ? "正在读取提醒设置…"
         : !notifications.available ? "当前客户端不支持系统通知。"
-        : ANDROID ? "应用在前台时检查提醒。横幅样式可在系统通知设置中调整。"
+        : ANDROID ? "前台随看板刷新检查提醒，后台由安卓约每 15 分钟检查，实际时间由系统调度。"
         : "缩到托盘后仍会检查提醒。横幅位置由系统通知设置决定。"}</p>
       {notifications?.permissionBlocked && <p className="api-result" role="alert">系统通知已关闭，请在安卓系统设置中允许通知。</p>}
       {noticeError && <p className="api-result" role="alert">{noticeError}</p>}

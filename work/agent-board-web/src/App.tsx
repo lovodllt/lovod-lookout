@@ -15,6 +15,7 @@ import { NewSession } from "./components/NewSession";
 import { BYTES_PER_KIB, readSessionPreferences, saveSessionPreferences, sessionIsVisible } from "./sessionPreferences";
 import { buildTaskTree, expandedTasks, filterTaskTree, type TaskBranch } from "./taskTree";
 import { dictation, type DictationStatus } from "./dictation";
+import { ANDROID } from "./boardTransport";
 import { readNotifications, saveNotifications, useAndroidNotices, type NotificationStatus } from "./sessionNotifications";
 
 type StatusFilter = "live" | "attention" | "working" | "idle" | "finished" | "all";
@@ -92,15 +93,23 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const [collapsedBranches, setCollapsedBranches] = useState(() => new Set<string>());
   const [viewedFailures, setViewedFailures] = useState(readViewedFailures);
 
-  useAndroidNotices(snap.data?.tasks, notifications);
+  useAndroidNotices(snap.data, notifications);
 
   useEffect(() => {
     let current = true;
     setNotificationsError(false);
-    void readNotifications().then(status => {
-      if (current) setNotifications(status);
-    }).catch(() => { if (current) setNotificationsError(true); });
-    return () => { current = false; };
+    function refreshNotifications() {
+      void readNotifications().then(status => {
+        if (current) { setNotifications(status); setNotificationsError(false); }
+      }).catch(() => { if (current) setNotificationsError(true); });
+    }
+    function onVisibility() { if (document.visibilityState === "visible") refreshNotifications(); }
+    refreshNotifications();
+    if (ANDROID) document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      current = false;
+      if (ANDROID) document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [sessionSettingsOpen]);
 
   useEffect(() => window.lookoutNotices?.onOpen(taskId => {

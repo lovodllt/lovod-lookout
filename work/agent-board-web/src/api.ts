@@ -58,7 +58,7 @@ async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
 
 export type Live<T> = { data?: T; error?: string; loading: boolean; at?: number };
 
-function usePoll<T>(key: string | null, load: (signal: AbortSignal) => Promise<T>, interval = POLL_MS): Live<T> {
+function usePoll<T>(key: string | null, load: (signal: AbortSignal) => Promise<T>, interval = POLL_MS, visibleOnly = false): Live<T> {
   const [state, setState] = useState<Live<T>>({ loading: true });
   const loadRef = useRef(load);
   loadRef.current = load;
@@ -71,27 +71,42 @@ function usePoll<T>(key: string | null, load: (signal: AbortSignal) => Promise<T
     let timer: number | undefined;
     let ctrl: AbortController | undefined;
     setState((s) => ({ ...s, loading: true, data: undefined }));
+    const canPoll = () => !stop && (!visibleOnly || !document.hidden);
     const tick = async () => {
-      ctrl = new AbortController();
+      if (!canPoll()) return;
+      const request = new AbortController();
+      ctrl = request;
       try {
-        const data = await loadRef.current(ctrl.signal);
-        if (!stop) setState({ data, loading: false, at: Date.now() });
+        const data = await loadRef.current(request.signal);
+        if (canPoll() && ctrl === request) setState({ data, loading: false, at: Date.now() });
       } catch (e) {
-        if (!stop && !(e instanceof DOMException && e.name === "AbortError")) {
+        if (canPoll() && ctrl === request && !(e instanceof DOMException && e.name === "AbortError")) {
           setState((s) => ({ ...s, loading: false, error: e instanceof Error ? e.message : String(e) }));
         }
       }
-      if (!stop) timer = window.setTimeout(tick, document.hidden ? POLL_MS * 4 : intervalRef.current);
+      if (canPoll() && ctrl === request) timer = window.setTimeout(tick, document.hidden ? POLL_MS * 4 : intervalRef.current);
     };
+    const onVisibility = () => {
+      window.clearTimeout(timer);
+      ctrl?.abort();
+      ctrl = undefined;
+      void tick();
+    };
+    if (visibleOnly) document.addEventListener("visibilitychange", onVisibility);
     tick();
-    return () => { stop = true; ctrl?.abort(); window.clearTimeout(timer); };
-  }, [key]);
+    return () => {
+      stop = true;
+      ctrl?.abort();
+      window.clearTimeout(timer);
+      if (visibleOnly) document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [key, visibleOnly]);
   return state;
 }
 
 export function useSnapshot(): Live<Snapshot> {
   return usePoll("snapshot", (signal) =>
-    DEMO ? Promise.resolve(demoSnapshot()) : getJson<Snapshot>("/api/v2/snapshot", signal));
+    DEMO ? Promise.resolve(demoSnapshot()) : getJson<Snapshot>("/api/v2/snapshot", signal), POLL_MS, ANDROID);
 }
 
 export function useTimeline(id: string | null, maxBytes: number): Live<Timeline> {

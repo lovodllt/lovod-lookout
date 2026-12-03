@@ -55,8 +55,8 @@ export async function saveNotifications(preferences: NoticePreferences, requestP
 export function useAndroidNotices(snapshot: Snapshot | undefined, status: NotificationStatus | undefined) {
   useEffect(() => {
     if (!androidNotices || !snapshot || !status?.preferences?.enabled || status.permissionBlocked) return;
-    const tasks = snapshot.tasks.map(({ id, title, deviceId, deviceOnline, questionKey, statusSince, waiting, turn, turnOutcome }) => ({
-      id, title, deviceId, deviceOnline, questionKey, statusSince, waiting: waiting && { reason: waiting.reason }, turnOutcome,
+    const tasks = snapshot.tasks.map(({ id, title, deviceId, deviceOnline, questionKey, statusSince, waiting, turn, turnOutcome, messageAt }) => ({
+      id, title, deviceId, deviceOnline, questionKey, statusSince, waiting: waiting && { reason: waiting.reason }, turnOutcome, messageAt,
       turn: turn && { endedAt: turn.endedAt },
     }));
     void nativeNotices.observe({ origin: savedSyncAddress(), generatedAt: snapshot.generatedAt, tasks }).catch(() => {});

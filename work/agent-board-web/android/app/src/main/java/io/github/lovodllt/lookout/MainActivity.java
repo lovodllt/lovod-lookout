@@ -9,4 +9,16 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(LookoutNotificationPlugin.class);
         super.onCreate(savedInstanceState);
     }
+
+    @Override
+    public void onStart() {
+        super.onStart();
+        LookoutNoticeMonitor.setForeground(this, true);
+    }
+
+    @Override
+    public void onStop() {
+        LookoutNoticeMonitor.setForeground(this, false);
+        super.onStop();
+    }
 }

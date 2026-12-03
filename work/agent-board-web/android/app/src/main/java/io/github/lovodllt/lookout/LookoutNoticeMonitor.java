@@ -1,5 +1,6 @@
 package io.github.lovodllt.lookout;
 
+import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
@@ -9,7 +10,13 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Rect;
 import android.os.Build;
+import android.service.notification.StatusBarNotification;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import java.net.URI;
@@ -21,11 +28,30 @@ final class LookoutNoticeMonitor {
     private static final int JOB_ID = 7412;
     private static final String QUESTION_CHANNEL = "lookout-questions";
     private static final String COMPLETED_CHANNEL = "lookout-completed";
+    private static final String RUNNING_CHANNEL = "lookout-running";
+    private static final int YELLOW = 0xfff5b84a;
+    private static final int RED = 0xffef4451;
+    private static volatile boolean foreground;
 
     private LookoutNoticeMonitor() {}
 
     private static SharedPreferences settings(Context context) {
         return context.getSharedPreferences("lookout-notifications", Context.MODE_PRIVATE);
+    }
+
+    static boolean isForeground() { return foreground; }
+
+    static synchronized void setForeground(Context context, boolean visible) {
+        foreground = visible;
+        if (!visible) return;
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        for (StatusBarNotification notice : manager.getActiveNotifications()) {
+            String tag = notice.getTag();
+            if (tag != null && (tag.startsWith("question:") || tag.startsWith("message:") || tag.startsWith("completed:"))) {
+                manager.cancel(tag, notice.getId());
+            }
+        }
+        LookoutLiveNotices.sync(context);
     }
 
     static String validateOrigin(String value) {
@@ -57,11 +83,14 @@ final class LookoutNoticeMonitor {
                 throw new IllegalStateException("安卓暂时无法注册后台提醒。");
             }
         }
+        LookoutLiveNotices.sync(context);
     }
 
     static String backgroundOrigin(Context context) {
         SharedPreferences settings = settings(context);
-        return settings.getBoolean("enabled", false) && NotificationManagerCompat.from(context).areNotificationsEnabled()
+        return settings.getBoolean("enabled", false)
+            && (settings.getBoolean("question", true) || settings.getBoolean("completed", true))
+            && NotificationManagerCompat.from(context).areNotificationsEnabled()
             ? settings.getString("origin", "") : "";
     }
 
@@ -69,7 +98,30 @@ final class LookoutNoticeMonitor {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(QUESTION_CHANNEL, "提问提醒", NotificationManager.IMPORTANCE_HIGH));
-        manager.createNotificationChannel(new NotificationChannel(COMPLETED_CHANNEL, "完成提醒", NotificationManager.IMPORTANCE_HIGH));
+        manager.createNotificationChannel(new NotificationChannel(COMPLETED_CHANNEL, "新消息提醒", NotificationManager.IMPORTANCE_HIGH));
+        NotificationChannel running = new NotificationChannel(RUNNING_CHANNEL, "看板运行状态", NotificationManager.IMPORTANCE_LOW);
+        running.setShowBadge(false);
+        manager.createNotificationChannel(running);
+    }
+
+    private static PendingIntent openBoard(Context context) {
+        Intent intent = new Intent(context, MainActivity.class).setAction(Intent.ACTION_MAIN);
+        return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    static Notification runningNotification(Context context) {
+        channels(context);
+        return new NotificationCompat.Builder(context, RUNNING_CHANNEL)
+            .setSmallIcon(R.drawable.lookout_notification)
+            .setContentTitle("lovod-lookout 正在运行")
+            .setContentText("正在监听看板提醒")
+            .setContentIntent(openBoard(context))
+            .setBadgeIconType(NotificationCompat.BADGE_ICON_NONE)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .build();
     }
 
     private static JSONObject fields(JSONObject parent, String key) {
@@ -108,18 +160,35 @@ final class LookoutNoticeMonitor {
             }
             String priorQuestion = before.optString("question");
             long completed = "done".equals(task.optString("turnOutcome")) ? fields(task, "turn").optLong("endedAt") : 0;
-            long priorCompleted = before.optLong("completed");
-            if (lastSeen > 0 && !question.isEmpty() && !question.equals(priorQuestion) && settings.getBoolean("question", true)) {
+            long reply = task.optLong("messageAt");
+            long latest = Math.max(completed, reply);
+            long priorReply = before.optLong("replyAt", Math.max(before.optLong("completed"), lastSeen));
+            if (priorReply == 0) priorReply = lastSeen;
+            if (!foreground && lastSeen > 0 && !question.isEmpty() && !question.equals(priorQuestion) && settings.getBoolean("question", true)) {
                 show(context, id, title, "question");
             }
-            if (lastSeen > 0 && completed > (priorCompleted > 0 ? priorCompleted : lastSeen) && settings.getBoolean("completed", true)) {
-                show(context, id, title, "completed");
+            if (!foreground && lastSeen > 0 && latest > priorReply && settings.getBoolean("completed", true)) {
+                show(context, id, title, completed >= reply ? "completed" : "message");
             }
             currentTasks.put(id, new JSONObject().put("question", question.isEmpty() && !"waiting".equals(priorQuestion) ? priorQuestion : question)
-                .put("completed", Math.max(completed, priorCompleted)));
+                .put("replyAt", Math.max(latest, priorReply)));
         }
         settings.edit().putString("snapshot", new JSONObject().put("observedAt", observedAt)
             .put("tasks", currentTasks).put("devices", currentDevices).toString()).apply();
+    }
+
+    private static Bitmap badgedIcon(Context context, int color) {
+        Bitmap logo = BitmapFactory.decodeResource(context.getResources(), R.drawable.board_icon);
+        if (logo == null) return null;
+        Bitmap marked = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(marked);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        canvas.drawBitmap(logo, null, new Rect(0, 0, 64, 64), paint);
+        paint.setColor(0xff13161c);
+        canvas.drawCircle(53, 11, 10, paint);
+        paint.setColor(color);
+        canvas.drawCircle(53, 11, 8, paint);
+        return marked;
     }
 
     private static void show(Context context, String taskId, String title, String kind) {
@@ -127,19 +196,21 @@ final class LookoutNoticeMonitor {
         boolean question = "question".equals(kind);
         title = title.replaceAll("[\r\n]+", " ").trim();
         if (title.length() > 140) title = title.substring(0, 140);
-        Intent intent = new Intent(context, MainActivity.class).setAction(Intent.ACTION_MAIN);
-        PendingIntent open = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE);
+        int color = question ? YELLOW : RED;
         NotificationCompat.Builder notification = new NotificationCompat.Builder(context, question ? QUESTION_CHANNEL : COMPLETED_CHANNEL)
             .setSmallIcon(R.drawable.lookout_notification)
-            .setContentTitle(question ? "会话等你回答" : "会话已完成")
+            .setLargeIcon(badgedIcon(context, color))
+            .setBadgeIconType(NotificationCompat.BADGE_ICON_LARGE)
+            .setColor(color)
+            .setContentTitle(question ? "会话等你回答" : "completed".equals(kind) ? "会话已完成" : "会话有新消息")
             .setContentText(title)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setContentIntent(open)
+            .setContentIntent(openBoard(context))
             .setAutoCancel(true);
         try {
-            NotificationManagerCompat.from(context).notify(kind + ":" + taskId, 1, notification.build());
+            NotificationManagerCompat.from(context).notify((question ? "question" : "message") + ":" + taskId, 1, notification.build());
         } catch (SecurityException ignored) {
             // Android can revoke permission between observation and notification.
         }

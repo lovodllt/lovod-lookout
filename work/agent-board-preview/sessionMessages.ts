@@ -390,8 +390,9 @@ export function createSessionMessages(
       }
       return view(row);
     };
-    const previous = existing();
-    if (previous) return previous;
+    const previous = find.get(body.id) as Stored | undefined;
+    const retryAnswer = directAnswer && previous?.state === 'rejected' && previous.task_id === task.id && previous.mode === body.intent;
+    if (previous && !retryAnswer) return existing()!;
     const cap = body.mode === 'steer' || body.mode === 'answer' ? { mode: body.mode } : await capability(task);
     const sendMode = cap.mode;
     if (!sendMode) throw new SessionMessageError(('reason' in cap && cap.reason) || '当前会话暂时无法发送。', 409);
@@ -410,10 +411,15 @@ export function createSessionMessages(
     const previewMeta = receiptFiles.length || body.images.length
       ? JSON.stringify({ files: receiptFiles, imageCount: body.images.length })
       : null;
-    const inserted = db.prepare(`
+    const previewText = display(preview.text, 300, true) ?? (previewMeta ? '' : '指令已提交');
+    const inserted = retryAnswer ? db.prepare(`
+      UPDATE messages SET state = 'dispatching', digest = ?, preview = ?, created_at = ?, detail = NULL,
+        turn_id = NULL, preview_meta = ?, queue_id = NULL, queue_client_id = NULL, delivery_digest = NULL
+      WHERE id = ? AND state = 'rejected'
+    `).run(body.digest, previewText, Date.now(), previewMeta, body.id) : db.prepare(`
       INSERT OR IGNORE INTO messages (id, task_id, digest, preview, mode, state, created_at, preview_meta)
       VALUES (?, ?, ?, ?, ?, 'dispatching', ?, ?)
-    `).run(body.id, task.id, body.digest, display(preview.text, 300, true) ?? (previewMeta ? '' : '指令已提交'), body.intent, Date.now(), previewMeta);
+    `).run(body.id, task.id, body.digest, previewText, body.intent, Date.now(), previewMeta);
     if (!inserted.changes) {
       const pending = existing();
       if (pending) return pending;

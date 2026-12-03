@@ -62,6 +62,7 @@ export function SessionQuestion({ taskId, prompt }: { taskId: string; prompt: Co
     </div>
     <div className="chat-question-actions">
       {error && <p className="chat-error" role="alert">{error}</p>}
+      {submission === "queued" && <p className="chat-hint" role="status">回答已排队，等待原会话处理。</p>}
       <button type="submit" className="chat-send" disabled={!canSubmit || submission !== "idle"} aria-label={sendLabel}
         title={sendLabel} aria-busy={submission === "sending"}>
         <ArrowUp size={17} aria-hidden="true" />

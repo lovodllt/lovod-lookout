@@ -61,10 +61,14 @@ async function readThread(connection: CodexConnection, threadId: string) {
   return read.thread;
 }
 
-async function currentTurn(connection: CodexConnection, threadId: string, thread: NativeThread) {
+function canSteerThread(thread: NativeThread) {
   const flags = thread.status?.activeFlags ?? [];
-  if (thread.status?.type !== 'active' || thread.canAcceptDirectInput === false
-    || flags.includes('waitingOnUserInput') || flags.includes('waitingOnApproval')) return;
+  return thread.status?.type === 'active' && thread.canAcceptDirectInput !== false
+    && !flags.includes('waitingOnUserInput') && !flags.includes('waitingOnApproval');
+}
+
+async function currentTurn(connection: CodexConnection, threadId: string, thread: NativeThread) {
+  if (!canSteerThread(thread)) return;
   const turn = await latestTurn(connection, threadId);
   if (turn?.status === 'inProgress' && typeof turn.id === 'string') return turn.id;
 }
@@ -334,23 +338,30 @@ export async function sendNativeCodexMessage(threadId: string, message: NativeMe
     const thread = await readThread(connection, threadId);
     const status = thread.status?.type;
     const input = [{ type: 'text', text: message.text, text_elements: [] }, ...message.images.map(url => ({ type: 'image', url }))];
-    if (message.mode === 'answer' && status === 'idle' && thread.canAcceptDirectInput !== false) {
-      if (!message.expectedTurnId || (await latestTurn(connection, threadId))?.id !== message.expectedTurnId) {
+    let steerAnswer = false;
+    if (message.mode === 'answer') {
+      const latest = await latestTurn(connection, threadId);
+      if (!message.expectedTurnId || latest?.id !== message.expectedTurnId) {
         return { state: 'rejected', detail: '提问所在的回合已变化，请查看原会话。' } as const;
       }
-      attempted = true;
-      const result = await connection.request<{ turn?: { id?: string } }>('turn/start', {
-        threadId, clientUserMessageId: message.requestId, input,
-      }, 4400);
-      if (typeof result?.turn?.id !== 'string' || !result.turn.id) throw new Error('Codex did not confirm the answer turn');
-      return { state: 'processing', turnId: result.turn.id } as const;
+      if (status === 'idle' && thread.canAcceptDirectInput !== false) {
+        attempted = true;
+        const result = await connection.request<{ turn?: { id?: string } }>('turn/start', {
+          threadId, clientUserMessageId: message.requestId, input,
+        }, 4400);
+        if (typeof result?.turn?.id !== 'string' || !result.turn.id) throw new Error('Codex did not confirm the answer turn');
+        return { state: 'processing', turnId: result.turn.id } as const;
+      }
+      steerAnswer = canSteerThread(thread) && latest.status === 'inProgress';
+      // The owning instance can consume the shared queue even when its turn is not loaded here.
+      if (status !== 'active' && status !== 'idle' && status !== 'notLoaded') {
+        return { state: 'rejected', detail: '暂时无法确认原会话能否接收答案。' } as const;
+      }
     }
-    if (message.mode === 'steer' || message.mode === 'answer') {
+    if (message.mode === 'steer' || steerAnswer) {
       const expectedTurnId = message.expectedTurnId;
-      if (!expectedTurnId || await currentTurn(connection, threadId, thread) !== expectedTurnId) {
-        return { state: 'rejected', detail: message.mode === 'answer'
-          ? '暂时无法直接回复这个问题，请查看原会话。'
-          : '这轮已结束或暂时无法接收引导，草稿已保留。' } as const;
+      if (!expectedTurnId || (!steerAnswer && await currentTurn(connection, threadId, thread) !== expectedTurnId)) {
+        return { state: 'rejected', detail: '这轮已结束或暂时无法接收引导，草稿已保留。' } as const;
       }
       attempted = true;
       const result = await connection.request<{ turnId?: string }>('turn/steer', { threadId, expectedTurnId, input }, 4400);

@@ -244,6 +244,50 @@ test('Codex starts an owned queue head once its live thread is idle', async () =
   assert.equal(started, 1);
 });
 
+test('Codex enqueues an answer for the same turn held by a different instance', async () => {
+  const queueId = randomUUID();
+  const requestId = randomUUID();
+  const methods: string[] = [];
+  let latest = 'question-turn';
+  const connection = {
+    async request(method: string, params: { clientUserMessageId?: string }) {
+      methods.push(method);
+      if (method === 'thread/read') return { thread: { id: 'thread', status: { type: 'notLoaded' } } };
+      if (method === 'thread/turns/list') return { data: [{ id: latest, status: 'completed' }] };
+      if (method === 'thread/queue/add') {
+        assert.equal(params.clientUserMessageId, requestId);
+        return { queuedSubmission: { id: queueId, clientUserMessageId: requestId } };
+      }
+      throw new Error('Unexpected method ' + method);
+    },
+    close() {},
+  } as CodexConnection;
+  const send = () => sendNativeCodexMessage('thread', { mode: 'answer', text: '回答内容', images: [], requestId,
+    expectedTurnId: 'question-turn', mayResume: false }, async () => connection);
+  assert.deepEqual(await send(), { state: 'queued', queueId });
+  latest = 'new-turn';
+  assert.equal((await send()).state, 'rejected');
+  assert.equal(methods.filter(method => method === 'thread/queue/add').length, 1);
+  assert.ok(!methods.some(method => method === 'thread/resume' || method === 'turn/start'));
+});
+
+test('a rejected question answer can be retried once without duplicating a queued answer', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'board-answer-retry-'));
+  const task = { id: 'codex:' + randomUUID(), tool: 'codex', surface: '桌面端', status: 'needs-you' } as const;
+  let attempts = 0;
+  const queueId = randomUUID();
+  const messages = createSessionMessages(join(dir, 'messages.sqlite'), async () => ++attempts === 1
+    ? { state: 'rejected' } : { state: 'queued', queueId });
+  t.after(async () => { messages.close(); await rm(dir, { recursive: true, force: true }); });
+  const body = { requestId: randomUUID(), text: '第一次回答', mode: 'answer', expectedTurnId: 'question-turn' };
+  assert.equal((await messages.submit(task, body, true)).state, 'rejected');
+  const retry = { ...body, text: '第二次回答' };
+  assert.deepEqual((await Promise.all([messages.submit(task, retry, true), messages.submit(task, retry, true)])).map(row => row.state).sort(),
+    ['queued', 'sending']);
+  assert.equal((await messages.submit(task, retry, true)).state, 'queued');
+  assert.equal(attempts, 2);
+});
+
 test('an existing Codex queue receipt is resumed once and tracks the resulting turn', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'board-codex-queue-'));
   const task = { id: 'codex:' + randomUUID(), tool: 'codex', surface: '桌面端', status: 'working' } as const;

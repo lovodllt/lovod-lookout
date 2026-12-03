@@ -207,7 +207,7 @@ async function answerAsyncQuestion(task: Task, questionId: string, answers: unkn
     requestId: asyncAnswerId(task.id, prompt.id), text, mode: 'answer', expectedTurnId: prompt.turnId,
   }, true);
   if (receipt.state === 'rejected') throw new SessionMessageError(receipt.detail ?? 'Codex 未接受回答。', 409);
-  return { confirmed: receipt.state === 'steered' || receipt.state === 'processing' || receipt.state === 'completed' };
+  return { confirmed: receipt.state === 'steered' || receipt.state === 'processing' || receipt.state === 'completed', queued: receipt.state === 'queued' };
 }
 
 async function taskMessages(request: IncomingMessage, response: ServerResponse, id: string, url: URL) {
@@ -270,7 +270,7 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
     return [{
       id: prompt.id,
       questions: prompt.questions.map(({ options, ...question }) => ({ ...question, options: options.map(({ label }) => ({ label })) })),
-      submission: state === 'queued' ? 'queued' : state === 'sending' || state === 'steered' || state === 'unconfirmed' ? 'pending' : undefined,
+      submission: state === 'queued' ? 'queued' : state === 'sending' || state === 'steered' || state === 'processing' || state === 'unconfirmed' ? 'pending' : undefined,
     }];
   }) : undefined;
   const imagePath = '/api/v2/tasks/' + encodeURIComponent(id) + '/chat-image';

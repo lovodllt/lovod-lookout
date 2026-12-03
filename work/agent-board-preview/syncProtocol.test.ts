@@ -17,11 +17,10 @@ test('sync snapshot shares progress while deferring chat and local file context'
     }],
   });
   assert.deepEqual(result.tasks[0].stage, { source: 'rules', task: '跑测试', progress: '已通过三组', at: undefined });
-  for (const key of ['goal', 'lastMessage', 'cwd', 'current', 'files']) assert.ok(!Object.hasOwn(result.tasks[0], key));
+  for (const key of ['goal', 'lastMessage', 'messageAt', 'cwd', 'current', 'files']) assert.ok(!Object.hasOwn(result.tasks[0], key));
   assert.equal(result.tasks[0].stats.filesChanged, 1);
   assert.deepEqual(result.tasks[0].waiting, { reason: 'question' });
   assert.equal(compactSnapshot(result).tasks[0].questionKey, 'question-1');
-  assert.equal(compactSnapshot(result).tasks[0].messageAt, 2);
   assert.equal(result.tasks[0].turnOutcome, 'done');
   assert.equal(result.tasks[0].turn.endedAt, 2);
   assert.equal(result.tasks[0].attachedTo, 'codex:parent');

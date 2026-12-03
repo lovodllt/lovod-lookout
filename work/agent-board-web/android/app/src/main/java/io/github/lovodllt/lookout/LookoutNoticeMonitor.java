@@ -98,7 +98,7 @@ final class LookoutNoticeMonitor {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(QUESTION_CHANNEL, "提问提醒", NotificationManager.IMPORTANCE_HIGH));
-        manager.createNotificationChannel(new NotificationChannel(COMPLETED_CHANNEL, "新消息提醒", NotificationManager.IMPORTANCE_HIGH));
+        manager.createNotificationChannel(new NotificationChannel(COMPLETED_CHANNEL, "完成提醒", NotificationManager.IMPORTANCE_HIGH));
         NotificationChannel running = new NotificationChannel(RUNNING_CHANNEL, "看板运行状态", NotificationManager.IMPORTANCE_LOW);
         running.setShowBadge(false);
         manager.createNotificationChannel(running);
@@ -160,18 +160,16 @@ final class LookoutNoticeMonitor {
             }
             String priorQuestion = before.optString("question");
             long completed = "done".equals(task.optString("turnOutcome")) ? fields(task, "turn").optLong("endedAt") : 0;
-            long reply = task.optLong("messageAt");
-            long latest = Math.max(completed, reply);
-            long priorReply = before.optLong("replyAt", Math.max(before.optLong("completed"), lastSeen));
-            if (priorReply == 0) priorReply = lastSeen;
+            long priorCompleted = before.optLong("completedAt", Math.max(before.optLong("replyAt"), before.optLong("completed")));
+            if (priorCompleted == 0) priorCompleted = lastSeen;
             if (!foreground && lastSeen > 0 && !question.isEmpty() && !question.equals(priorQuestion) && settings.getBoolean("question", true)) {
                 show(context, id, title, "question");
             }
-            if (!foreground && lastSeen > 0 && latest > priorReply && settings.getBoolean("completed", true)) {
-                show(context, id, title, completed >= reply ? "completed" : "message");
+            if (!foreground && lastSeen > 0 && question.isEmpty() && completed > priorCompleted && settings.getBoolean("completed", true)) {
+                show(context, id, title, "completed");
             }
             currentTasks.put(id, new JSONObject().put("question", question.isEmpty() && !"waiting".equals(priorQuestion) ? priorQuestion : question)
-                .put("replyAt", Math.max(latest, priorReply)));
+                .put("completedAt", Math.max(completed, priorCompleted)));
         }
         settings.edit().putString("snapshot", new JSONObject().put("observedAt", observedAt)
             .put("tasks", currentTasks).put("devices", currentDevices).toString()).apply();
@@ -202,7 +200,7 @@ final class LookoutNoticeMonitor {
             .setLargeIcon(badgedIcon(context, color))
             .setBadgeIconType(NotificationCompat.BADGE_ICON_LARGE)
             .setColor(color)
-            .setContentTitle(question ? "会话等你回答" : "completed".equals(kind) ? "会话已完成" : "会话有新消息")
+            .setContentTitle(question ? "会话等你回答" : "会话本轮已完成")
             .setContentText(title)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
@@ -210,7 +208,7 @@ final class LookoutNoticeMonitor {
             .setContentIntent(openBoard(context))
             .setAutoCancel(true);
         try {
-            NotificationManagerCompat.from(context).notify((question ? "question" : "message") + ":" + taskId, 1, notification.build());
+            NotificationManagerCompat.from(context).notify(kind + ":" + taskId, 1, notification.build());
         } catch (SecurityException ignored) {
             // Android can revoke permission between observation and notification.
         }

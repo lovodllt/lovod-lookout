@@ -40,15 +40,24 @@ test('completion notices require a successful new turn and survive reconnection'
     [{ taskId: 'remote:new', title: task.title, kind: 'completed' }]);
 });
 
-test('new replies share the completion badge without replaying historical messages', () => {
+test('interim replies stay silent until the turn completes', () => {
   const read = createNoticeTracker();
   assert.deepEqual(read([task], 100), []);
   assert.deepEqual(read([{ ...task, messageAt: 90 }], 110), []);
   assert.deepEqual(read([{ ...task, messageAt: 95 }], 115), []);
   const reply = { ...task, messageAt: 120 };
-  assert.deepEqual(read([reply], 130), [{ taskId: task.id, title: task.title, kind: 'message' }]);
-  assert.deepEqual(read([{ ...reply, ...completed(120) }], 140), []);
-  assert.deepEqual(read([completed(150)], 160), [{ taskId: task.id, title: task.title, kind: 'completed' }]);
+  assert.deepEqual(read([reply], 130), []);
+  assert.deepEqual(read([{ ...reply, ...completed(120) }], 140), [{ taskId: task.id, title: task.title, kind: 'completed' }]);
+  assert.deepEqual(read([completed(120)], 150), []);
+});
+
+test('a turn waiting for an answer only triggers the question reminder', () => {
+  const read = createNoticeTracker();
+  assert.deepEqual(read([task], 100), []);
+  assert.deepEqual(read([{ ...completed(120), questionKey: 'await-answer' }], 125),
+    [{ taskId: task.id, title: task.title, kind: 'question' }]);
+  assert.deepEqual(read([completed(120)], 130), []);
+  assert.deepEqual(read([completed(145)], 150), [{ taskId: task.id, title: task.title, kind: 'completed' }]);
 });
 
 test('desktop foreground updates are acknowledged without emitting reminders', { timeout: 12_000 }, async t => {
@@ -64,11 +73,11 @@ test('desktop foreground updates are acknowledged without emitting reminders', {
     while (reads < target) await delay(25);
   }
   await waitForReads(1);
-  current = { ...task, messageAt: Date.now() + 1 };
+  current = completed(Date.now() + 1);
   await waitForReads(2);
   assert.deepEqual(events, []);
   foreground = false;
-  current = { ...task, questionKey: 'wait-in-background', messageAt: current.messageAt };
+  current = { ...current, questionKey: 'wait-in-background' };
   await waitForReads(3);
   assert.deepEqual(events.map(event => event.kind), ['question']);
 });

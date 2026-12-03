@@ -20,7 +20,7 @@ export async function desktopNotices(directory, readTasks, display, isForeground
           const tasks = await readTasks();
           if (generation !== version || stopped || !Array.isArray(tasks)) return;
           for (const event of tracker(tasks)) {
-            if (!isForeground() && preferences[event.kind === 'question' ? 'question' : 'completed']) display(event);
+            if (!isForeground() && preferences[event.kind]) display(event);
           }
         } catch { /* Continue after a temporary collector or notification error. */ }
         finally { if (generation === version) schedule(isForeground() ? 3500 : 10_000); }

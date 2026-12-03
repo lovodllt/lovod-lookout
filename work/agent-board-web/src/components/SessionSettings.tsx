@@ -132,7 +132,7 @@ export function SessionSettings({ preferences, voiceInput, voiceStatusError, onV
           <input type="checkbox" role="switch" checked={notice.question} onChange={event => void toggleNotice("question", event.target.checked)} />
         </label>
         <label className="notice-setting-row">
-          <span>新消息或任务完成时提醒</span>
+          <span>本轮完成时提醒</span>
           <input type="checkbox" role="switch" checked={notice.completed} onChange={event => void toggleNotice("completed", event.target.checked)} />
         </label>
       </fieldset>
@@ -140,7 +140,7 @@ export function SessionSettings({ preferences, voiceInput, voiceStatusError, onV
         : !notifications ? "正在读取提醒设置…"
         : !notifications.available ? "当前客户端不支持系统通知。"
         : ANDROID ? "前台只刷新。后台监听时约每 10 秒检查，状态栏会显示运行图标。监听停止后由安卓定期检查。"
-        : "看板在前台时只刷新。切到其他窗口或缩到托盘后，新提问和消息会标在应用图标上。"}</p>
+        : "看板在前台时只刷新。切到其他窗口或缩到托盘后，待回答的问题和本轮完成会标在应用图标上。"}</p>
       {notifications?.permissionBlocked && <p className="api-result" role="alert">系统通知已关闭，请在安卓系统设置中允许通知。</p>}
       {noticeError && <p className="api-result" role="alert">{noticeError}</p>}
     </div>}

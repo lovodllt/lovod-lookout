@@ -36,7 +36,7 @@ function noticeInForeground() {
 }
 
 function refreshNoticeIcon() {
-  const tone = Number(unseenNotices.has('question')) + 2 * Number(unseenNotices.has('message'));
+  const tone = Number(unseenNotices.has('question')) + 2 * Number(unseenNotices.has('completed'));
   if (!badgeImages.has(tone)) {
     const size = 64;
     const source = nativeImage.createFromPath(icon).resize({ width: size, height: size });
@@ -78,14 +78,13 @@ function configureWindowsNotices() {
 
 function showNotice(event) {
   if (noticeInForeground()) return;
-  const kind = event.kind === 'question' ? 'question' : 'message';
-  if (!unseenNotices.has(kind)) {
-    unseenNotices.add(kind);
+  if (!unseenNotices.has(event.kind)) {
+    unseenNotices.add(event.kind);
     refreshNoticeIcon();
   }
   if (!Notification.isSupported()) return;
   const notification = new Notification({
-    title: event.kind === 'question' ? '会话等你回答' : event.kind === 'completed' ? '会话已完成' : '会话有新消息',
+    title: event.kind === 'question' ? '会话等你回答' : '会话本轮已完成',
     body: String(event.title || 'lovod-lookout').replace(/[\r\n]+/g, ' ').slice(0, 140),
     icon,
   });

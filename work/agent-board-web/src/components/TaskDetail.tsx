@@ -173,7 +173,7 @@ export function TaskDetail({ task, timeline, now, connected, messageLimit, voice
             <span>{TOOL_META[task.tool].name} · {task.surface}</span>
             {task.deviceName && <span className={`task-device${task.deviceOnline === false ? " off" : ""}`}>{task.deviceName}{task.deviceReconnecting ? " · 重连中" : task.deviceOnline === false ? " · 离线" : ""}</span>}
             {task.cwd && <span className="dh-cwd" title={task.cwd}><FolderOpen size={12} />{task.cwd}</span>}
-            <span className={`depth depth-${depth}`} title="该任务能读到的数据深度">{DEPTH_LABEL[depth]}</span>
+            {depth !== "full" && <span className={`depth depth-${depth}`} title="该任务能读到的数据深度">{DEPTH_LABEL[depth]}</span>}
             <span className="muted">更新于 {ago(task.updatedAt, now)}</span>
           </div>
           {parentTask && <button type="button" className="parent-session-link" title={parentTask.title}

@@ -12,7 +12,8 @@ type Pending = Prompt & { wireId: RpcId; submitted?: boolean; resolve?: () => vo
 type Watch = {
   connection: Promise<CodexConnection>;
   timer?: ReturnType<typeof setTimeout>;
-  subscribed?: Promise<unknown>;
+  subscribed?: Promise<void>;
+  serviceTier?: string;
   pending: Map<RpcId, Pending>;
 };
 type ControlTask = Pick<Task, 'id' | 'tool' | 'surface' | 'status'>;
@@ -104,7 +105,15 @@ export async function startCodexQueue(task: ControlTask, owned: ReadonlySet<stri
 
 const catalog = new Map<string, { until: number; promise: Promise<SessionModel[]> }>();
 type NativeModel = { id?: string; model?: string; displayName?: string; hidden?: boolean; defaultReasoningEffort?: string;
-  supportedReasoningEfforts?: { reasoningEffort?: string }[] };
+  supportedReasoningEfforts?: { reasoningEffort?: string }[];
+  serviceTiers?: { id?: string; name?: string }[]; additionalSpeedTiers?: string[] };
+
+function readServiceTier(value: unknown): string | undefined {
+  if (value === null) return 'default';
+  if (value === 'fast') return 'priority';
+  if (typeof value === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(value)) return value;
+}
+
 export function codexModelOptions(rows: NativeModel[]) {
   return rows.flatMap(row => {
     const id = row.model || row.id;
@@ -112,7 +121,13 @@ export function codexModelOptions(rows: NativeModel[]) {
     const efforts = [...new Set((Array.isArray(row.supportedReasoningEfforts) ? row.supportedReasoningEfforts : []).flatMap(option =>
       typeof option?.reasoningEffort === 'string' ? [option.reasoningEffort] : []))];
     const defaultEffort = row.defaultReasoningEffort && efforts.includes(row.defaultReasoningEffort) ? row.defaultReasoningEffort : undefined;
-    return [{ id, name: row.displayName || id, efforts, defaultEffort }];
+    const tiers = Array.isArray(row.serviceTiers) ? row.serviceTiers
+      : Array.isArray(row.additionalSpeedTiers) ? row.additionalSpeedTiers.map(id => ({ id, name: id })) : [];
+    const serviceTiers = [...new Map(tiers.flatMap(tier => {
+      const id = readServiceTier(tier?.id);
+      return id && id !== 'default' ? [[id, { id, name: display(tier.name, 64) ?? id }] as const] : [];
+    })).values()];
+    return [{ id, name: row.displayName || id, efforts, defaultEffort, ...(serviceTiers.length ? { serviceTiers } : {}) }];
   });
 }
 
@@ -187,6 +202,10 @@ function userQuestions(raw: unknown): Question[] {
 
 function observe(threadId: string, watch: Watch, event: CodexEvent) {
   if (event.params?.threadId !== threadId) return;
+  if (event.method === 'thread/settings/updated') {
+    const tier = readServiceTier(event.params.threadSettings?.serviceTier);
+    if (tier !== undefined) watch.serviceTier = tier;
+  }
   if (event.method === 'serverRequest/resolved') {
     const id: RpcId = event.params.requestId;
     watch.pending.get(id)?.resolve?.();
@@ -220,6 +239,13 @@ function acquire(thread: string) {
   return current;
 }
 
+function subscribeThread(connection: CodexConnection, id: string, watch: Watch) {
+  watch.subscribed ??= connection.request<{ serviceTier?: string | null }>('thread/resume', { threadId: id, excludeTurns: true })
+    .then(result => { watch.serviceTier ??= readServiceTier(result.serviceTier); })
+    .catch(() => { watch.subscribed = undefined; });
+  return watch.subscribed;
+}
+
 export async function codexControls(task: ControlTask) {
   const id = toThread(task);
   if (!id) return;
@@ -230,9 +256,8 @@ export async function codexControls(task: ControlTask) {
     const status = thread.status?.type;
     const direct = thread.canAcceptDirectInput === true;
     const waitingOnQuestion = thread.status?.activeFlags?.includes('waitingOnUserInput') ?? false;
-    if (status === 'active' && (direct || waitingOnQuestion)) {
-      watch.subscribed ??= connection.request('thread/resume', { threadId: id, excludeTurns: true }).catch(() => { watch.subscribed = undefined; });
-      await watch.subscribed;
+    if (status === 'idle' || (status === 'active' && (direct || waitingOnQuestion))) {
+      await subscribeThread(connection, id, watch);
     }
     const [models, steerTurnId] = await Promise.all([
       readModels(connection, thread.modelProvider).catch(() => []),
@@ -241,6 +266,7 @@ export async function codexControls(task: ControlTask) {
     return {
       model: thread.model ?? undefined,
       effort: thread.reasoningEffort ?? undefined,
+      serviceTier: status === 'active' || status === 'idle' ? watch.serviceTier : undefined,
       models,
       canChangeModel: models.length > 0 && (status === 'active' || status === 'idle' || (status === 'notLoaded' && canResume(task))),
       modelOnSend: status === 'notLoaded',
@@ -286,6 +312,36 @@ export async function switchCodexModel(task: ControlTask, model: unknown, effort
   } catch (error) {
     if (error instanceof CodexControlError) throw error;
     throw new CodexControlError('Codex 暂未确认模型切换，请刷新后重试。');
+  }
+}
+
+export async function switchCodexServiceTier(task: ControlTask, value: unknown) {
+  const id = toThread(task);
+  const tier = typeof value === 'string' ? readServiceTier(value) : undefined;
+  if (!id || !tier) throw new CodexControlError('请选择有效的 Codex 速度。', 400);
+  try {
+    const watch = acquire(id);
+    const connection = await watch.connection;
+    const thread = await readThread(connection, id);
+    if (thread.status?.type !== 'active' && thread.status?.type !== 'idle') {
+      throw new CodexControlError('请在负责这条会话的 Codex 客户端修改速度。');
+    }
+    await subscribeThread(connection, id, watch);
+    if (watch.serviceTier === undefined) throw new CodexControlError('当前无法读取会话速度。');
+    if (tier !== 'default') {
+      const model = (await readModels(connection, thread.modelProvider)).find(item => item.id === thread.model);
+      if (!model?.serviceTiers?.some(option => option.id === tier)) {
+        throw new CodexControlError('当前模型不支持所选速度。', 400);
+      }
+    }
+    await connection.request('thread/settings/update', { threadId: id, serviceTier: tier });
+    const result = await connection.request<{ serviceTier?: string | null }>('thread/resume', { threadId: id, excludeTurns: true });
+    watch.serviceTier = readServiceTier(result.serviceTier);
+    if (watch.serviceTier !== tier) throw new CodexControlError('Codex 未确认所选速度。');
+    return { serviceTier: tier };
+  } catch (error) {
+    if (error instanceof CodexControlError) throw error;
+    throw new CodexControlError('Codex 暂未确认速度切换，请刷新后重试。');
   }
 }
 

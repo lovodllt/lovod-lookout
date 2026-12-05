@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
-import { ChevronDown, X } from "lucide-react";
+import { ChevronDown, X, Zap } from "lucide-react";
 import type { SessionModel, ToolId } from "../types";
 import { ToolMark } from "./ui";
 
@@ -36,6 +36,7 @@ export function ChatWindow({ open, tool, title, meta, children, onClose, onCance
 
 const effortLabels: Record<string, string> = { none: "无", minimal: "极低", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高" };
 const effortName = (effort: string) => effortLabels[effort] ?? effort;
+const speedLabels = new Map([["default", "标准"], ["priority", "快速"], ["ultrafast", "极速"]]);
 
 export function ChatSelect({ label, hideLabel, value, disabled, onChange, children }: {
   label: string; hideLabel?: boolean; value: string; disabled?: boolean; onChange: (value: string) => void; children: ReactNode;
@@ -49,8 +50,9 @@ export function ChatSelect({ label, hideLabel, value, disabled, onChange, childr
   </label>;
 }
 
-export function ModelControls({ models, model, effort, disabled, readOnly, onModel, onEffort, defaults, emptyLabel, recent, note }: {
+export function ModelControls({ models, model, effort, serviceTier, onServiceTier, disabled, readOnly, onModel, onEffort, defaults, emptyLabel, recent, note }: {
   models: SessionModel[]; model: string; effort: string; disabled?: boolean; defaults?: boolean; emptyLabel?: string;
+  serviceTier?: string; onServiceTier?: (tier: string) => void;
   recent?: boolean; readOnly?: boolean; note?: string;
   onModel: (model: string) => void; onEffort: (effort: string) => void;
 }) {
@@ -62,6 +64,11 @@ export function ModelControls({ models, model, effort, disabled, readOnly, onMod
   const efforts = selected?.efforts ?? [];
   const modelName = selected?.name ?? (model || emptyLabel || "选择模型");
   const strength = effort && effortName(effort);
+  const tiers = selected?.serviceTiers ?? [];
+  const speedName = (id: string) => speedLabels.get(id) ?? tiers.find(tier => tier.id === id)?.name ?? id;
+  const showSpeed = serviceTier !== undefined;
+  const speed = showSpeed ? speedName(serviceTier) : undefined;
+  const controlsLabel = showSpeed ? "模型、思考强度和速度" : "模型和思考强度";
   useEffect(() => {
     if (!open) return;
     function closeOutside(event: PointerEvent) {
@@ -80,14 +87,15 @@ export function ModelControls({ models, model, effort, disabled, readOnly, onMod
     setOpen(false);
     trigger.current?.focus();
   }}>
-    <button type="button" className="chat-model-trigger" ref={trigger} aria-label="模型和思考强度"
-      aria-expanded={open} aria-controls={open ? optionsId : undefined} disabled={disabled || (!readOnly && !models.length)}
-      title={[recent && "最近使用", modelName, strength].filter(Boolean).join(" · ")} onClick={() => setOpen(value => !value)}>
+    <button type="button" className="chat-model-trigger" ref={trigger} aria-label={controlsLabel}
+      aria-expanded={open} aria-controls={open ? optionsId : undefined} disabled={disabled || (!readOnly && !models.length && !showSpeed)}
+      title={[recent && "最近使用", modelName, strength, speed].filter(Boolean).join(" · ")} onClick={() => setOpen(value => !value)}>
       <span>{modelName}</span>
       {strength && <span className="chat-model-strength">{strength}</span>}
+      {(serviceTier === "priority" || serviceTier === "ultrafast") && <Zap size={13} aria-hidden="true" />}
       <ChevronDown size={14} aria-hidden="true" />
     </button>
-    {open && <div className="chat-model-options" id={optionsId} role="group" aria-label="模型和思考强度设置">
+    {open && <div className="chat-model-options" id={optionsId} role="group" aria-label={controlsLabel + "设置"}>
       <ChatSelect label="模型" value={model} disabled={disabled || readOnly || !models.length} onChange={onModel}>
         {(defaults || !model) && <option value="">{emptyLabel ?? "默认模型"}</option>}
         {model && !selected && <option value={model}>{model}</option>}
@@ -100,6 +108,12 @@ export function ModelControls({ models, model, effort, disabled, readOnly, onMod
         {effort && !efforts.includes(effort) && <option value={effort} disabled>{effortName(effort)}</option>}
         {efforts.map(item => <option key={item} value={item}>{effortName(item)}</option>)}
       </ChatSelect>
+      {showSpeed && <ChatSelect label="速度" value={serviceTier} disabled={disabled || !onServiceTier || (!tiers.length && serviceTier === "default")}
+        onChange={tier => onServiceTier?.(tier)}>
+        <option value="default">标准</option>
+        {serviceTier !== "default" && !tiers.some(tier => tier.id === serviceTier) && <option value={serviceTier} disabled>{speed}</option>}
+        {tiers.map(tier => <option key={tier.id} value={tier.id}>{speedName(tier.id)}</option>)}
+      </ChatSelect>}
       {recent && <span className="chat-model-caption">最近使用</span>}
       {note && <span className="chat-model-caption">{note}</span>}
     </div>}

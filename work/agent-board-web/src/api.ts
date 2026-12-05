@@ -165,6 +165,9 @@ export const answerSessionQuestion = (id: string, questionId: string, answers: R
 export const selectSessionModel = (id: string, model: string, effort?: string) =>
   postSessionAction<{ model: string; effort?: string }>(id, { type: "model", model, effort });
 
+export const selectSessionServiceTier = (id: string, serviceTier: string) =>
+  postSessionAction<{ serviceTier: string }>(id, { type: "service-tier", serviceTier });
+
 const launchUrl = (device: string, tool: ToolId) => "/api/v2/session-launch/" + encodeURIComponent(device) + "/" + tool;
 
 export function readSessionLaunchOptions(device: string, tool: ToolId, signal: AbortSignal) {

@@ -6,7 +6,7 @@ import { Worker } from 'node:worker_threads';
 import { actionRefusalFor, refusalFor } from '../agent-lookout/src/collector/handler.ts';
 import { createApiSettings, SettingsError } from './apiSettings.ts';
 import { asyncAnswerId, encodeAsyncAnswer, type AsyncPrompt } from './asyncQuestions.ts';
-import { answerCodexQuestion, codexControls, codexQueue, CodexControlError, switchCodexModel } from './codexControls.ts';
+import { answerCodexQuestion, codexControls, codexQueue, CodexControlError, switchCodexModel, switchCodexServiceTier } from './codexControls.ts';
 import { localCodexAvailable } from './codexRpc.ts';
 import { decodeImage, IMAGE_DATA_URL_LIMIT } from './conversationImages.ts';
 import { CONVERSATION_PAGE_USERS } from './conversationHistory.ts';
@@ -231,12 +231,13 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
   const task = snapshot?.tasks.find(item => item.id === id);
   if (!task) { json(response, 404, { error: '当前看板已找不到这条会话。' }); return; }
   if (submit) {
-    const action = body as { type?: unknown; questionId?: unknown; answers?: unknown; model?: unknown; effort?: unknown } | null;
+    const action = body as { type?: unknown; questionId?: unknown; answers?: unknown; model?: unknown; effort?: unknown; serviceTier?: unknown } | null;
     const result = action?.type === 'answer'
       ? typeof action.questionId === 'string' && action.questionId.startsWith('async:')
         ? await answerAsyncQuestion(task, action.questionId, action.answers)
         : await answerCodexQuestion(task, action)
       : action?.type === 'model' ? await switchCodexModel(task, action.model, action.effort)
+        : action?.type === 'service-tier' ? await switchCodexServiceTier(task, action.serviceTier)
         : await messages.submit(task, body);
     json(response, 200, result);
     return;
@@ -257,7 +258,7 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
   const data = detail.status === 200 ? detail.body as MessageEvents & Pick<Activity, 'conversation' | 'conversationClipped' | 'asyncQuestions' | 'modelUsage'> & { previousCursor?: string } : undefined;
   const result = before ? { messages: [] } : await messages.list(task, data, queue);
   const nativeModel = readModelSelection(codex?.model, codex?.effort);
-  const modelDetails: SessionModelDetails | undefined = nativeModel ? { ...nativeModel, source: 'current' }
+  const modelDetails: SessionModelDetails | undefined = nativeModel ? { ...nativeModel, serviceTier: codex?.serviceTier, source: 'current' }
     : data?.modelUsage ? { ...data.modelUsage, source: 'recent' } : undefined;
   const controls = codex ?? (!before && task.tool === 'gemini' && task.surface === 'Antigravity CLI' && 'mode' in result && result.mode
     ? await antigravityLaunchModels().then(models => ({

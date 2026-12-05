@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowDown, ArrowUp, ArrowUpRight, ChevronRight, FileText, ImageIcon, MessageSquareText, Mic, Plus, Square, X } from "lucide-react";
-import { MessageRequestError, readEarlierMessages, selectSessionModel, sendSessionMessage, useSessionMessages } from "../api";
+import { MessageRequestError, readEarlierMessages, selectSessionModel, selectSessionServiceTier, sendSessionMessage, useSessionMessages } from "../api";
 import { ANDROID, loadBoardImage } from "../boardTransport";
 import { dictation, dictationError, type DictationStatus } from "../dictation";
 import { duration, TOOL_META } from "../format";
@@ -139,6 +139,7 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
   const [recordingVoice, setRecordingVoice] = useState(false);
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
+  const [speedReceipt, setSpeedReceipt] = useState<{ tier: string; at: number }>();
   const [changingModel, setChangingModel] = useState(false);
   const [busy, setBusy] = useState(false);
   const [received, setReceived] = useState<SessionMessage[]>([]);
@@ -201,16 +202,21 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
   const primaryAction = pending.current?.mode ?? mode ?? (steerTurnId ? "steer" : undefined);
   const chosenModel = model || reported?.model || "";
   const chosenEffort = model ? effort : reported?.effort ?? "";
+  const reportedTier = controls?.serviceTier ?? history.data?.modelDetails?.serviceTier;
+  const serviceTier = reportedTier !== undefined && speedReceipt && (history.at ?? 0) <= speedReceipt.at
+    ? speedReceipt.tier : reportedTier;
   const canEditModel = canConnect && !!controls?.canChangeModel;
   const modelNote = canEditModel ? controls?.modelOnSend ? "发送下一条消息时生效。" : undefined
     : !connected ? "设备当前未连接。" : controls?.modelOnSend && task.tool === "codex"
       ? "当前未连接到负责这条会话的 Codex 实例。请在原客户端修改。" : "请在原 AI 客户端修改。";
   const modelControls = <ModelControls models={controls?.models ?? []}
     model={canEditModel ? chosenModel : reported?.model ?? ""} effort={canEditModel ? chosenEffort : reported?.effort ?? ""}
+    serviceTier={serviceTier} onServiceTier={canConnect && !history.error && controls?.serviceTier !== undefined
+      ? tier => void changeServiceTier(tier) : undefined}
     readOnly={!canEditModel} note={history.loading ? undefined : modelNote}
     defaults={controls?.modelOnSend && !reported?.model} recent={reported?.source === "recent" && (!canEditModel || !model)}
     emptyLabel={canEditModel && model ? "未选择" : "未读取到"}
-    disabled={canEditModel && (busy || changingModel || Boolean(history.error))}
+    disabled={(canEditModel || controls?.serviceTier !== undefined) && (busy || changingModel || Boolean(history.error))}
     onModel={value => void changePreferences(value, controls?.models.find(item => item.id === value)?.efforts?.includes(chosenEffort) ? chosenEffort : undefined)}
     onEffort={value => void changePreferences(chosenModel, value || undefined)} />;
   const pendingModel = controls?.modelOnSend && model !== controls.model ? model : "";
@@ -411,6 +417,19 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
       setModel("");
       setEffort("");
       setError(err instanceof Error ? err.message : "无法修改模型设置。");
+    } finally {
+      setChangingModel(false);
+    }
+  }
+
+  async function changeServiceTier(tier: string) {
+    setChangingModel(true);
+    setError("");
+    try {
+      const result = await selectSessionServiceTier(task.id, tier);
+      setSpeedReceipt({ tier: result.serviceTier, at: Date.now() });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "无法修改速度。");
     } finally {
       setChangingModel(false);
     }

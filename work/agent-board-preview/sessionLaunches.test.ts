@@ -5,9 +5,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { test } from 'node:test';
-import { sendNativeCodexMessage, startCodexSession } from './codexControls.ts';
+import { codexModelOptions, sendNativeCodexMessage, startCodexSession } from './codexControls.ts';
 import { antigravityModels, createSessionLaunches } from './sessionLaunches.ts';
 import type { CodexConnection } from './codexRpc.ts';
+
+test('Codex exposes only the speeds advertised for each model', () => {
+  const models = codexModelOptions([
+    { model: 'native', serviceTiers: [{ id: 'priority', name: 'Fast' }, { id: 'ultrafast', name: 'Ultrafast' }] },
+    { model: 'legacy', additionalSpeedTiers: ['fast', 'priority', 'invalid tier'] },
+    { model: 'standard', serviceTiers: [], additionalSpeedTiers: ['fast'] },
+  ]);
+  assert.deepEqual(models.map(model => model.serviceTiers?.map(tier => tier.id)), [
+    ['priority', 'ultrafast'], ['priority'], undefined,
+  ]);
+});
 
 test('Antigravity lists actual model variants as separate effort choices', () => {
   assert.deepEqual(antigravityModels([

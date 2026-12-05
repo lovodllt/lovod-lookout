@@ -1,6 +1,6 @@
 // 与 docs/需求与接口约定.md §3 保持一致
 export type ToolId = "codex" | "claude" | "gemini" | "dsh";
-export type SessionModel = { id: string; name: string; efforts?: string[]; defaultEffort?: string };
+export type SessionModel = { id: string; name: string; efforts?: string[]; defaultEffort?: string; serviceTiers?: { id: string; name: string }[] };
 export type QuotaWindow = { remainingPct: number; resetsAt?: number };
 export type SubscriptionQuota = { fiveHour?: QuotaWindow; weekly?: QuotaWindow; updatedAt: number };
 export type ToolQuotas = Partial<Record<ToolId, SubscriptionQuota>>;
@@ -129,6 +129,7 @@ export type CodexQuestionAnswer = { option?: number; text?: string };
 export type CodexSessionControls = {
   model?: string;
   effort?: string;
+  serviceTier?: string;
   models: SessionModel[];
   canChangeModel: boolean;
   steerTurnId?: string;
@@ -140,5 +141,5 @@ export type SessionMessages = {
   mode?: MessageMode; canDraft?: boolean; reason?: string; messages: SessionMessage[]; conversation?: ConversationEntry[];
   conversationClipped?: boolean; previousCursor?: string; canAttachImages?: boolean; canAttachFiles?: boolean;
   controls?: CodexSessionControls; asyncPrompts?: CodexPrompt[];
-  modelDetails?: { model?: string; effort?: string; source: "current" | "recent" };
+  modelDetails?: { model?: string; effort?: string; serviceTier?: string; source: "current" | "recent" };
 };

@@ -363,7 +363,7 @@ pre, code { font-family: var(--mono); }
   color: var(--text); background: var(--panel); box-shadow: 0 20px 68px #0007;
 }
 .chat-window::backdrop { background: #070c17a0; }
-.chat-shell { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; }
+.chat-shell { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; }
 .chat-header { display: flex; align-items: center; gap: 10px; padding: 12px 19px; border-bottom: 1px solid var(--line); }
 .chat-heading { flex: 1; min-width: 0; }
 .chat-heading h2 { margin: 0 0 3px; font-size: 16px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

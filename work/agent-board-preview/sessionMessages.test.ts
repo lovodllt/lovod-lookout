@@ -353,6 +353,55 @@ test('only one request can steer a board-owned queued receipt', async () => {
   }
 });
 
+test('Codex cancellation owns the queue entry and survives retries', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'board-cancel-'));
+  const path = join(dir, 'messages.sqlite');
+  const task = { id: 'codex:' + randomUUID(), tool: 'codex', surface: '桌面端', status: 'working' } as const;
+  const body = { requestId: randomUUID(), text: '取消这条', mode: 'queue' };
+  const item = { id: randomUUID(), clientUserMessageId: body.requestId, input: [{ type: 'text', text: body.text }] };
+  const cancelled = Promise.withResolvers<{ state: 'deleted' }>();
+  const deletes: string[] = [];
+  const wake = async () => { assert.fail('Cancelled receipt must not start a turn'); };
+  const messages = createSessionMessages(path, async () => ({ state: 'queued', queueId: item.id }), async () => true,
+    undefined, wake, undefined, async (_task, queueId) => { deletes.push(queueId); return cancelled.promise; });
+  const reopened = createSessionMessages(path, undefined, async () => true, undefined, wake);
+  t.after(async () => { messages.close(); reopened.close(); await rm(dir, { recursive: true, force: true }); });
+  await messages.submit(task, body);
+  assert.deepEqual((await messages.list(task, undefined, [item])).canCancelQueued, [body.requestId]);
+  await assert.rejects(messages.cancelQueued({ ...task, id: 'codex:' + randomUUID() }, body.requestId), { status: 404 });
+  const pending = messages.cancelQueued(task, body.requestId);
+  await assert.rejects(messages.cancelQueued(task, body.requestId), { status: 409 });
+  assert.equal((await messages.promote(task, body.requestId, 'current')).state, 'sending');
+  cancelled.resolve({ state: 'deleted' });
+  assert.equal((await pending).state, 'deleted');
+  assert.equal((await reopened.cancelQueued(task, body.requestId)).state, 'deleted');
+  await reopened.dispatchReady([{ ...task, status: 'idle' }]);
+  assert.deepEqual((await reopened.list(task)).messages, []);
+  assert.deepEqual(deletes, [item.id]);
+});
+
+test('Cancelling an Antigravity queue entry keeps the next message sendable', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'board-cancel-agy-'));
+  const task = { id: 'antigravity-cli:' + randomUUID(), tool: 'gemini', surface: 'Antigravity CLI', status: 'working' } as const;
+  const sent: string[] = [];
+  const messages = createSessionMessages(join(dir, 'messages.sqlite'), undefined, undefined, {
+    available: async () => true, workspace: async () => dir,
+    start(_id, _cwd, text) {
+      sent.push(text);
+      return { started: Promise.resolve({ state: 'processing' }), done: Promise.resolve({ state: 'completed' }) };
+    },
+  });
+  t.after(async () => { messages.close(); await rm(dir, { recursive: true, force: true }); });
+  const first = await messages.submit(task, { requestId: randomUUID(), text: '取消这条', mode: 'queue' });
+  const next = await messages.submit(task, { requestId: randomUUID(), text: '发送下一条', mode: 'queue' });
+  assert.ok((await messages.list(task)).canCancelQueued?.includes(first.id));
+  assert.equal((await messages.cancelQueued(task, first.id)).state, 'deleted');
+  await messages.dispatchReady([{ ...task, status: 'idle' }]);
+  await assert.rejects(messages.cancelQueued(task, next.id), { status: 409 });
+  assert.deepEqual(sent, ['发送下一条']);
+  assert.deepEqual((await messages.list(task)).messages.map(message => message.id), [next.id]);
+});
+
 test('Codex starts an owned queue head once its live thread is idle', async () => {
   const queueId = randomUUID();
   const id = randomUUID();

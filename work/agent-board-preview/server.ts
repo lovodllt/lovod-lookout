@@ -247,8 +247,9 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
         ? await answerAsyncQuestion(task, action.questionId, action.answers)
         : await answerCodexQuestion(task, action)
       : action?.type === 'steer-queued' ? await messages.promote(task, action.messageId, action.expectedTurnId)
-        : action?.type === 'model' ? await switchCodexModel(task, action.model, action.effort)
-          : action?.type === 'service-tier' ? await switchCodexServiceTier(task, action.serviceTier)
+        : action?.type === 'cancel-queued' ? await messages.cancelQueued(task, action.messageId)
+          : action?.type === 'model' ? await switchCodexModel(task, action.model, action.effort)
+            : action?.type === 'service-tier' ? await switchCodexServiceTier(task, action.serviceTier)
         : await messages.submit(task, body);
     json(response, 200, result);
     return;

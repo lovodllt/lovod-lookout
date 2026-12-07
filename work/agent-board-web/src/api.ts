@@ -165,6 +165,9 @@ export const answerSessionQuestion = (id: string, questionId: string, answers: R
 export const steerQueuedMessage = (id: string, messageId: string, expectedTurnId: string) =>
   postSessionAction<SessionMessage>(id, { type: "steer-queued", messageId, expectedTurnId });
 
+export const cancelQueuedMessage = (id: string, messageId: string) =>
+  postSessionAction<SessionMessage>(id, { type: "cancel-queued", messageId });
+
 export const selectSessionModel = (id: string, model: string, effort?: string) =>
   postSessionAction<{ model: string; effort?: string }>(id, { type: "model", model, effort });
 

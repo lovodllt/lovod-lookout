@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowDown, ArrowUp, ArrowUpRight, ChevronRight, FileText, ImageIcon, MessageSquareText, Mic, Plus, Square, X } from "lucide-react";
-import { MessageRequestError, readEarlierMessages, selectSessionModel, selectSessionServiceTier, sendSessionMessage, steerQueuedMessage, useSessionMessages } from "../api";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
+import { ArrowDown, ArrowUp, ArrowUpRight, ChevronRight, Ellipsis, FileText, ImageIcon, MessageSquareText, Mic, Plus, Square, X } from "lucide-react";
+import { cancelQueuedMessage, MessageRequestError, readEarlierMessages, selectSessionModel, selectSessionServiceTier, sendSessionMessage, steerQueuedMessage, useSessionMessages } from "../api";
 import { ANDROID, loadBoardImage } from "../boardTransport";
 import { dictation, dictationError, type DictationStatus } from "../dictation";
 import { duration, TOOL_META } from "../format";
@@ -19,6 +19,7 @@ const receiptLabels: Record<SessionMessage["state"], string> = {
 const timeLabel = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const LOCAL_RECEIPTS = 20;
 type OutgoingRequest = Parameters<typeof sendSessionMessage>[1];
+type QueueMenu = { id: string; left: number; top: number; opener?: HTMLButtonElement };
 
 function AndroidBoardImage({ path, alt }: { path: string; alt: string }) {
   const [image, setImage] = useState("");
@@ -57,14 +58,14 @@ function MessageContents({ text, role, images, files }: Pick<ConversationEntry, 
   </>;
 }
 
-function ChatBubble({ text, role, at, images, files, tool, receipt, onSteer, steering }: Omit<ConversationEntry, "id"> & {
-  tool: Task["tool"]; receipt?: SessionMessage; onSteer?: () => void; steering?: boolean;
+function ChatBubble({ text, role, at, images, files, tool, receipt, onQueueMenu }: Omit<ConversationEntry, "id"> & {
+  tool: Task["tool"]; receipt?: SessionMessage; onQueueMenu?: (event: MouseEvent<HTMLElement>) => void;
 }) {
   const date = new Date(at);
   return (
     <li className={`chat-row chat-${role}`}>
       {role === "assistant" && <ToolMark tool={tool} size={24} />}
-      <div className="chat-bubble">
+      <div className="chat-bubble" onContextMenu={onQueueMenu}>
         <div className="chat-meta">
           <b>{role === "user" ? "你" : TOOL_META[tool].name}</b>
           <time dateTime={date.toISOString()} title={date.toLocaleString("zh-CN")}>{timeLabel.format(date)}</time>
@@ -74,7 +75,8 @@ function ChatBubble({ text, role, at, images, files, tool, receipt, onSteer, ste
           <div className="chat-receipt" aria-live="polite">
             <div className="chat-receipt-line">
               <span className={`receipt-${receipt.state}`}>{receiptLabels[receipt.state]}</span>
-              {onSteer && <button type="button" className="chat-queue-steer" disabled={steering} onClick={onSteer}>立即引导</button>}
+              {onQueueMenu && <button type="button" className="chat-queue-actions" aria-haspopup="menu"
+                aria-label="排队消息操作" onClick={onQueueMenu}><Ellipsis size={16} aria-hidden="true" /></button>}
             </div>
             {receipt.detail && receipt.state !== "processing" && receipt.state !== "completed" && <small>{receipt.detail}</small>}
           </div>
@@ -148,8 +150,9 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
   const [received, setReceived] = useState<SessionMessage[]>([]);
   const [answered, setAnswered] = useState(() => new Set<string>());
   const [queueUpdates, setQueueUpdates] = useState(() => new Map<string, { fromQueue?: string; receipt: SessionMessage; at: number }>());
-  const [promoting, setPromoting] = useState(false);
-  const promotingQueue = useRef(false);
+  const [queueMenu, setQueueMenu] = useState<QueueMenu>();
+  const queueActionInFlight = useRef(false);
+  const queueMenuRef = useRef<HTMLDivElement>(null);
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   const [readingFiles, setReadingFiles] = useState(false);
   const [error, setError] = useState("");
@@ -176,9 +179,10 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
   const conversationIds = new Set(conversation.map(item => item.id));
   const receipts = [...messages.map(item => {
     const local = received.find(message => item.id === message.id);
-    const promotion = queueUpdates.get(item.id);
-    const latest = promotion && (history.at ?? 0) <= promotion.at && item.state === "queued" && item.queueId === promotion.fromQueue
-      ? promotion.receipt : item;
+    const update = queueUpdates.get(item.id);
+    const latest = update && (update.receipt.state === "deleted" || (history.at ?? 0) <= update.at)
+      && item.state === "queued" && item.queueId === update.fromQueue
+      ? update.receipt : item;
     return { ...latest, text: local?.text ?? latest.text, images: local?.images ?? latest.images, files: local?.files ?? latest.files };
   }),
     ...received.filter(local => !messages.some(item => item.id === local.id))]
@@ -214,6 +218,14 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
   const replyFirst = task.tool === "codex" && waitingForQuestion;
   const mode = canConnect && !history.error ? history.data?.mode : undefined;
   const steerTurnId = canConnect && !history.error && !waitingForQuestion ? controls?.steerTurnId : undefined;
+  const queueReceipt = queueMenu && receipts.find(item => item.id === queueMenu.id && item.state === "queued");
+  function canCancel(receipt: SessionMessage) {
+    return canConnect && !history.error && receipt.state === "queued" && history.data?.canCancelQueued?.includes(receipt.id);
+  }
+  function canPromote(receipt: SessionMessage) {
+    return !!steerTurnId && receipt.state === "queued" && history.data?.canSteerQueued?.includes(receipt.id);
+  }
+  const menuOpen = !!(queueReceipt && (canCancel(queueReceipt) || canPromote(queueReceipt)));
   const primaryAction = replyFirst ? undefined : pending.current?.mode ?? mode ?? (steerTurnId ? "steer" : undefined);
   const chosenModel = model || reported?.model || "";
   const chosenEffort = model ? effort : reported?.effort ?? "";
@@ -267,6 +279,24 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
   useEffect(() => {
     if (openInitially) setOpen(true);
   }, [openInitially]);
+
+  useEffect(() => {
+    if (!queueMenu) return;
+    if (!open || !menuOpen) { setQueueMenu(undefined); return; }
+    const close = () => setQueueMenu(undefined);
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !queueMenuRef.current?.contains(event.target)) close();
+    };
+    queueMenuRef.current?.querySelector("button")?.focus({ preventScroll: true });
+    window.addEventListener("pointerdown", outside);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("pointerdown", outside);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [menuOpen, open, queueMenu]);
 
   useEffect(() => {
     if (!controls?.modelOnSend && !changingModel && model && model === controls?.model && (!effort || effort === controls?.effort)) {
@@ -483,20 +513,36 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
     if (primaryAction) await sendDraft(primaryAction);
   }
 
-  async function promoteQueued(receipt: SessionMessage) {
-    if (!steerTurnId || promotingQueue.current) return;
-    promotingQueue.current = true;
-    setPromoting(true);
+  function showQueueMenu(event: MouseEvent<HTMLElement>, receipt: SessionMessage) {
+    event.preventDefault();
+    if (queueActionInFlight.current) return;
+    const target = event.currentTarget;
+    const opener = target instanceof HTMLButtonElement ? target : target.querySelector<HTMLButtonElement>(".chat-queue-actions") ?? undefined;
+    const bounds = (opener ?? target).getBoundingClientRect();
+    setQueueMenu({ id: receipt.id, opener,
+      left: Math.max(6, Math.min(event.clientX || bounds.left, window.innerWidth - 164)),
+      top: Math.max(6, Math.min(event.clientY || bounds.bottom, window.innerHeight - 84)),
+    });
+  }
+
+  async function updateQueuedMessage(receipt: SessionMessage, action: "cancel" | "steer") {
+    if (queueActionInFlight.current || (action === "cancel" ? !canCancel(receipt) : !steerTurnId || !canPromote(receipt))) return;
+    queueActionInFlight.current = true;
+    setQueueMenu(undefined);
     setError("");
     try {
-      const result = await steerQueuedMessage(task.id, receipt.id, steerTurnId);
+      const result = action === "cancel" ? await cancelQueuedMessage(task.id, receipt.id)
+        : await steerQueuedMessage(task.id, receipt.id, steerTurnId!);
       setQueueUpdates(current => new Map(current).set(receipt.id, { fromQueue: receipt.queueId, receipt: result, at: Date.now() }));
-      if (result.state === "queued" || result.state === "unconfirmed") setError(result.detail ?? "暂时无法确认本轮引导。");
+      setReceived(current => result.state === "deleted" ? current.filter(item => item.id !== receipt.id)
+        : current.map(item => item.id === receipt.id ? { ...item, state: result.state, detail: result.detail } : item));
+      if (result.state === "queued" || result.state === "unconfirmed") {
+        setError(result.detail ?? (action === "cancel" ? "暂时无法确认是否已取消。" : "暂时无法确认本轮引导。"));
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "未收到引导回执，请查看会话。");
+      setError(err instanceof Error ? err.message : "未收到队列操作回执，请查看会话。");
     } finally {
-      promotingQueue.current = false;
-      setPromoting(false);
+      queueActionInFlight.current = false;
     }
   }
 
@@ -590,9 +636,9 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
               {presentationRows(visible).map(row => {
                 if ("notes" in row) return <AssistantProcess key={`process:${row.notes[0].id}`} {...row} />;
                 const receipt = row.receipt;
-                const canPromote = receipt?.state === "queued" && steerTurnId && history.data?.canSteerQueued?.includes(receipt.id);
+                const menu = receipt && (canPromote(receipt) || canCancel(receipt));
                 return <ChatBubble key={row.entry.id} {...row.entry} tool={task.tool} receipt={receipt}
-                  steering={promoting} onSteer={canPromote ? () => void promoteQueued(receipt) : undefined} />;
+                  onQueueMenu={menu ? event => showQueueMenu(event, receipt) : undefined} />;
               })}
             </ol>
           </div>
@@ -676,6 +722,24 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
           <div className="chat-composer-end">{modelControls}</div>
         </footer>}
         </div>
+        {queueMenu && queueReceipt && menuOpen && <div role="menu" aria-label="排队消息操作" ref={queueMenuRef}
+          className="task-context-menu" style={{ left: queueMenu.left, top: queueMenu.top }} onKeyDown={event => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              setQueueMenu(undefined);
+              queueMenu.opener?.focus({ preventScroll: true });
+            } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              event.preventDefault();
+              const buttons = [...event.currentTarget.querySelectorAll("button")];
+              (buttons.find(button => button !== document.activeElement) ?? buttons[0])?.focus({ preventScroll: true });
+            }
+          }}>
+          {canPromote(queueReceipt) && <button type="button" role="menuitem"
+            onClick={() => void updateQueuedMessage(queueReceipt, "steer")}>立即引导</button>}
+          {canCancel(queueReceipt) && <button type="button" role="menuitem"
+            onClick={() => void updateQueuedMessage(queueReceipt, "cancel")}>取消排队</button>}
+        </div>}
       </ChatWindow>
     </>
   );

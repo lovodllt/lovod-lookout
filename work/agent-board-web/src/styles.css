@@ -437,9 +437,8 @@ pre, code { font-family: var(--mono); }
 .chat-process .chat-text { font-size: 13px; }
 .chat-receipt { display: grid; gap: 3px; margin-top: 6px; color: var(--text-2); font-size: 11.5px; }
 .chat-receipt-line { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; font-weight: 650; }
-.chat-queue-steer { padding: 3px 6px; border-radius: 5px; color: var(--accent); }
-.chat-queue-steer:hover:not(:disabled) { background: var(--hover); }
-.chat-queue-steer:disabled { opacity: .55; }
+.chat-queue-actions { display: grid; place-items: center; min-width: 28px; min-height: 24px; border-radius: 5px; color: var(--text-2); }
+.chat-queue-actions:hover { background: var(--hover); }
 .chat-receipt .receipt-queued, .chat-receipt .receipt-steered, .chat-receipt .receipt-sending { color: var(--accent); }
 .chat-receipt .receipt-processing, .chat-receipt .receipt-completed { color: color-mix(in srgb, var(--working) 65%, var(--text)); }
 .chat-receipt .receipt-unconfirmed { color: color-mix(in srgb, var(--needs) 66%, var(--text)); }

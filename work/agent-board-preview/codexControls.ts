@@ -57,6 +57,20 @@ export async function codexQueue(task: ControlTask) {
   catch { return; }
 }
 
+export async function cancelCodexQueue(task: ControlTask, queueId: string, connect = connectCodex) {
+  const threadId = toThread(task);
+  if (!threadId || !queueUuid.test(queueId)) throw new CodexControlError('无法核对这条消息在 Codex 队列中的位置。');
+  let connection: CodexConnection | undefined;
+  try {
+    connection = await connect();
+    const result = await connection.request<{ deleted?: boolean }>('thread/queue/delete', { threadId, queuedSubmissionId: queueId });
+    if (result?.deleted === true) return { state: 'deleted' } as const;
+  } catch (error) {
+    if (!connection || error instanceof CodexRpcError) return { state: 'queued', detail: 'Codex 暂时无法取消排队。' } as const;
+  } finally { connection?.close(); }
+  return { state: 'unconfirmed', detail: '未能确认取消结果，请查看原会话。' } as const;
+}
+
 async function readThread(connection: CodexConnection, threadId: string) {
   const read = await connection.request<{ thread: NativeThread }>('thread/read', { threadId, includeTurns: false });
   if (read?.thread?.id !== threadId) throw new Error('Unexpected Codex thread');

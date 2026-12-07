@@ -8,7 +8,7 @@ import { antigravityAvailable, antigravityConversation, antigravityWorkspace, st
 import { asyncReplyText, readAsyncReplies } from './asyncQuestions.ts';
 import { MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES } from './attachmentPolicy.ts';
 import { splitChatAttachments } from './chatAttachments.ts';
-import { promoteCodexQueue, queuedMessageDigest, sendNativeCodexMessage, startCodexQueue, type NativeQueuedMessage } from './codexControls.ts';
+import { cancelCodexQueue, promoteCodexQueue, queuedMessageDigest, sendNativeCodexMessage, startCodexQueue, type NativeQueuedMessage } from './codexControls.ts';
 import { localCodexAvailable, usesLocalCodexHome } from './codexRpc.ts';
 import { decodeImage, imageDataUrl, MAX_IMAGES, MAX_IMAGE_BYTES } from './conversationImages.ts';
 import { fileIntent, readSessionFile, withSessionFiles, type SessionFile } from './sessionFiles.ts';
@@ -37,6 +37,7 @@ type Stored = {
   state: SendResult['state'] | 'steered' | 'dispatching' | 'processing' | 'deleted' | MessageOutcome;
   created_at: number; detail: string | null; turn_id: string | null; preview_meta: string | null;
   queue_id: string | null; queue_client_id: string | null; delivery_digest: string | null;
+  dispatch_text: string | null;
   promotion_input: string | null;
 };
 
@@ -162,6 +163,7 @@ export function createSessionMessages(
     start: (id, cwd, text, model) => startAntigravityMessage(id, cwd, text, undefined, model) },
   wakeCodexQueue = startCodexQueue,
   promoteNativeQueue = promoteCodexQueue,
+  cancelNativeQueue = cancelCodexQueue,
 ) {
   let store: DatabaseSync | undefined;
   let cli: { expires: number; check: Promise<boolean> } | undefined;
@@ -351,6 +353,41 @@ export function createSessionMessages(
     } finally { sending.delete(row.id); }
   }
 
+  async function cancelQueued(task: MessageTarget, id: unknown) {
+    const agyId = antigravityConversation(task);
+    if (!agyId && (task.tool !== 'codex' || !taskIdPattern.test(task.id) || !['CLI', '桌面端'].includes(task.surface))) {
+      throw new SessionMessageError('当前会话不支持取消排队。', 409);
+    }
+    if (typeof id !== 'string' || !requestIdPattern.test(id)) throw new SessionMessageError('请指定排队消息。', 400);
+    const db = database();
+    const find = db.prepare('SELECT * FROM messages WHERE task_id = ? AND id = ?');
+    const row = find.get(task.id, id) as Stored | undefined;
+    if (!row) throw new SessionMessageError('找不到这条排队消息。', 404);
+    if (row.state === 'deleted') return view(row);
+    if (row.state !== 'queued' || row.mode === 'answer') throw new SessionMessageError('这条消息已经不能取消排队。', 409);
+    if (agyId) {
+      const deleted = db.prepare("UPDATE messages SET state = 'deleted', detail = NULL, dispatch_text = NULL, dispatch_model = NULL WHERE id = ? AND state = 'queued' AND dispatch_text IS NOT NULL");
+      if (!deleted.run(id).changes) throw new SessionMessageError('这条消息已经开始发送。', 409);
+      return view(find.get(task.id, id) as Stored);
+    }
+    if (!row.queue_id || !requestIdPattern.test(row.queue_id) || codexWaking.has(task.id)) {
+      throw new SessionMessageError('暂时无法核对原队列，请稍后重试。', 409);
+    }
+    const claim = db.prepare("UPDATE messages SET state = 'dispatching', promotion_input = ? WHERE id = ? AND state = 'queued' AND queue_id = ?");
+    if (!claim.run(JSON.stringify({ startedAt: Date.now() }), id, row.queue_id).changes) {
+      throw new SessionMessageError('排队消息状态已变化，请刷新后再试。', 409);
+    }
+    sending.add(id);
+    try {
+      const result = await cancelNativeQueue(task, row.queue_id);
+      db.prepare(`UPDATE messages SET state = ?, detail = ?, queue_id = ?,
+        promotion_input = CASE WHEN ? = 'unconfirmed' THEN promotion_input ELSE NULL END
+        WHERE id = ? AND state = 'dispatching'`).run(result.state, 'detail' in result ? result.detail : null,
+        result.state === 'deleted' ? null : row.queue_id, result.state, id);
+      return view(find.get(task.id, id) as Stored);
+    } finally { sending.delete(id); }
+  }
+
   function linkQueuedReceipts(taskId: string, queue: NativeQueuedMessage[]) {
     const outstanding = database().prepare(`
       SELECT * FROM messages WHERE task_id = ? AND turn_id IS NULL AND
@@ -381,7 +418,7 @@ export function createSessionMessages(
     const agyId = antigravityConversation(task);
     if (!agyId && (task.tool !== 'codex' || !taskIdPattern.test(task.id))) return { ...cap, messages: [] };
     if (!agyId && nativeQueue?.length) linkQueuedReceipts(task.id, nativeQueue);
-    const recent = rows(task.id, receiptLimit);
+    let recent = rows(task.id, receiptLimit);
     const canAttachImages = Boolean(!agyId && cap.mode && await localCodexAvailable());
     const canAttachFiles = Boolean(cap.mode);
     const activeStates = agyId
@@ -418,9 +455,11 @@ export function createSessionMessages(
         const turn = row.turn_id && evidence.turns.find(item => item.turnId === row.turn_id);
         if (turn && (!agyId || !agyRunning.has(task.id))) noteEnd.run(turn.outcome, row.id, turn.turnId);
       }
-      return { ...cap, canAttachImages, canAttachFiles, messages: rows(task.id, receiptLimit).map(row => includeConversationMessage(row, evidence)) };
+      recent = rows(task.id, receiptLimit);
     }
-    return { ...cap, canAttachImages, canAttachFiles, messages: recent.map(row => includeConversationMessage(row, evidence)) };
+    const canCancelQueued = recent.filter(row => row.state === 'queued' && row.mode !== 'answer'
+      && (agyId ? row.dispatch_text !== null : nativeQueue?.some(item => item.id === row.queue_id))).map(row => row.id);
+    return { ...cap, canAttachImages, canAttachFiles, canCancelQueued, messages: recent.map(row => includeConversationMessage(row, evidence)) };
   }
 
   async function submit(task: MessageTarget, raw: unknown, directAnswer = false) {
@@ -512,5 +551,5 @@ export function createSessionMessages(
     store = undefined;
   }
 
-  return { list, submit, receipt, promote, dispatchReady, close };
+  return { list, submit, receipt, promote, cancelQueued, dispatchReady, close };
 }

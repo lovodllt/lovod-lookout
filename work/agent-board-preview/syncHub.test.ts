@@ -175,8 +175,11 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
     remote = new WebSocket(hub.replace('http:', 'ws:') + '/api/sync/agent');
     await once(remote, 'open');
     const resumed = once(remote, 'message');
-    remote.send(JSON.stringify({ type: 'hello', id: registeredId, secret }));
-    assert.equal(JSON.parse(String((await resumed)[0])).id, registeredId);
+    remote.send(JSON.stringify({ type: 'hello', id: registeredId, secret, snapshotRefresh: true }));
+    const newWelcome = JSON.parse(String((await resumed)[0]));
+    assert.equal(newWelcome.id, registeredId);
+    assert.equal(newWelcome.snapshotRefresh, true);
+    remote.send('{"type":"snapshot-fresh"}');
     const reconnecting = await (await request(hub, '/api/v2/snapshot')).json();
     const device = reconnecting.devices.find((entry: { id: string }) => entry.id === registeredId);
     const cached = reconnecting.tasks.find((entry: { id: string }) => entry.id === remoteId);
@@ -197,6 +200,16 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
     }
     assert.equal(recovered?.online, true);
     assert.equal(recovered?.reconnecting, undefined);
+    await delay(20);
+    remote.send('{"type":"snapshot-fresh"}');
+    let refreshed;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const status = await (await request(hub, '/api/sync/devices')).json();
+      refreshed = status.devices.find((entry: { id: string }) => entry.id === registeredId);
+      if (refreshed?.lastSeen > recovered.lastSeen) break;
+      await delay(20);
+    }
+    assert.ok(refreshed?.lastSeen > recovered.lastSeen);
   } finally {
     remote?.terminate();
     if (child.exitCode === null && child.signalCode === null) {

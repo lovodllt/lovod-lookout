@@ -10,12 +10,13 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { SYNC_DEVICE_REMOVED } from './syncProtocol.ts';
 
-test('an interrupted connector retries with its saved registration and stops on removal', { timeout: 14_000 }, async t => {
+test('a reconnect preserves legacy snapshots and negotiates unchanged snapshot reports', { timeout: 20_000 }, async t => {
   const scratch = await mkdtemp(join(tmpdir(), 'lookout-sync-agent-'));
   t.after(() => rm(scratch, { recursive: true, force: true }));
-  const server = createServer((request, response) => {
+  const task = { id: 'codex:job', tool: 'codex', title: 'Initial task', status: 'idle', updatedAt: 1 };
+  const server = createServer((_request, response) => {
     response.setHeader('Content-Type', 'application/json');
-    response.end(JSON.stringify({ tasks: [], tools: [], summarizer: { mode: 'rules' } }));
+    response.end(JSON.stringify({ tasks: [task], tools: [], summarizer: { mode: 'rules' } }));
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -33,20 +34,24 @@ test('an interrupted connector retries with its saved registration and stops on 
     await new Promise<void>(resolve => server.close(() => resolve()));
   });
 
-  const snapshots: number[] = [];
+  const reports: { attempt: number; kind: string; title?: string }[] = [];
   const greetings: unknown[] = [];
   let attempts = 0;
   hub.on('connection', socket => {
     const attempt = ++attempts;
+    let reportCount = 0;
     socket.on('message', raw => {
       const message = JSON.parse(String(raw));
       if (message.type === 'hello') {
         greetings.push({ id: message.id, secret: message.secret, code: message.code });
-        socket.send(JSON.stringify({ type: 'welcome', id: registration.id }));
+        socket.send(JSON.stringify({ type: 'welcome', id: registration.id, ...(attempt === 2 ? { snapshotRefresh: true } : {}) }));
       }
-      if (message.type === 'snapshot') {
-        snapshots.push(attempt);
-        socket.close(1008, attempt === 1 ? 'Invalid device message' : SYNC_DEVICE_REMOVED);
+      if (message.type === 'snapshot' || message.type === 'snapshot-fresh') {
+        reports.push({ attempt, kind: message.type, title: message.snapshot?.tasks[0]?.title });
+        reportCount++;
+        if (attempt === 1 && reportCount === 2) socket.close(1008, 'Invalid device message');
+        if (attempt === 2 && reportCount === 2) task.title = 'Changed task';
+        if (attempt === 2 && reportCount === 3) socket.close(1008, SYNC_DEVICE_REMOVED);
       }
     });
   });
@@ -61,9 +66,15 @@ test('an interrupted connector retries with its saved registration and stops on 
   let stderr = '';
   child.stderr!.on('data', chunk => { stderr += String(chunk); });
   t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
-  const [code] = await once(child, 'close', { signal: AbortSignal.timeout(12_000) });
+  const [code] = await once(child, 'close', { signal: AbortSignal.timeout(17_000) });
   assert.equal(code, 1, stderr);
-  assert.deepEqual(snapshots, [1, 2], stderr);
+  assert.deepEqual(reports, [
+    { attempt: 1, kind: 'snapshot', title: 'Initial task' },
+    { attempt: 1, kind: 'snapshot', title: 'Initial task' },
+    { attempt: 2, kind: 'snapshot', title: 'Initial task' },
+    { attempt: 2, kind: 'snapshot-fresh', title: undefined },
+    { attempt: 2, kind: 'snapshot', title: 'Changed task' },
+  ], stderr);
   assert.deepEqual(greetings, Array.from({ length: 2 }, () => ({
     id: registration.id, secret: registration.secret, code: undefined,
   })));

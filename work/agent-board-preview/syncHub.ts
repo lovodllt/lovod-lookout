@@ -51,6 +51,7 @@ type Remote = {
   pending: Map<string, { resolve: (reply: BoardReply) => void; reject: (error: Error) => void }>;
   heartbeat: ReturnType<typeof syncHeartbeat>;
   receivedSnapshot: boolean;
+  snapshotRefresh?: boolean;
 };
 type Seen = { snapshot: Snapshot; at: number; lastSeen?: number };
 
@@ -414,7 +415,8 @@ websocket.on('connection', ws => {
         clearTimeout(expiry);
         connections.get(device.id)?.socket.close(4009, 'Device session replaced');
         connections.set(device.id, link);
-        ws.send(JSON.stringify({ type: 'welcome', id: device.id, secret: newSecret }));
+        link.snapshotRefresh = message.snapshotRefresh === true;
+        ws.send(JSON.stringify({ type: 'welcome', id: device.id, secret: newSecret, snapshotRefresh: link.snapshotRefresh || undefined }));
         return;
       }
       if (!registered.has(device.id)) { ws.close(1008, SYNC_DEVICE_REMOVED); return; }
@@ -422,6 +424,10 @@ websocket.on('connection', ws => {
       if (message.type === 'snapshot') {
         observed.set(device.id, { snapshot: compactSnapshot(message.snapshot), at: Date.now() });
         link.receivedSnapshot = true;
+      }
+      if (message.type === 'snapshot-fresh' && link.snapshotRefresh && link.receivedSnapshot) {
+        const seen = observed.get(device.id);
+        if (seen) seen.lastSeen = seen.at = Date.now();
       }
       if (message.type === 'reply' && typeof message.id === 'string') {
         const reply = message.reply as BoardReply | undefined;

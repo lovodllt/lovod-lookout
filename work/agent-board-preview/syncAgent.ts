@@ -106,6 +106,8 @@ function connectHub() {
   let snapshotTimer: ReturnType<typeof setTimeout> | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   const liveness = syncHeartbeat();
+  let snapshotRefresh = false;
+  let lastSnapshot: string | undefined;
   const welcomeDeadline = setTimeout(() => ws.terminate(), 18_000);
 
   async function report() {
@@ -114,7 +116,14 @@ function connectHub() {
       const response = await fetch(board + '/api/v2/snapshot', { signal: AbortSignal.timeout(3000) });
       if (response.ok) {
         const snapshot = compactSnapshot(await response.json());
-        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'snapshot', snapshot }));
+        if (ws.readyState === WebSocket.OPEN && ws.bufferedAmount === 0) {
+          const content = snapshotRefresh ? JSON.stringify({ ...snapshot, generatedAt: undefined }) : undefined;
+          if (content !== undefined && content === lastSnapshot) ws.send('{"type":"snapshot-fresh"}');
+          else {
+            ws.send(JSON.stringify({ type: 'snapshot', snapshot }));
+            lastSnapshot = content;
+          }
+        }
       }
     } catch { /* The hub can use the last received snapshot while the collector recovers. */ }
     if (ws.readyState === WebSocket.OPEN) snapshotTimer = setTimeout(() => void report(), SYNC_POLL_MS);
@@ -123,7 +132,8 @@ function connectHub() {
   ws.on('error', error => { errorCode = (error as NodeJS.ErrnoException).code; });
   ws.on('pong', liveness.pong);
   ws.on('open', () => {
-    ws.send(JSON.stringify({ type: 'hello', id: saved?.id, secret: saved?.secret, code: saved ? undefined : pairCode, name: label }));
+    ws.send(JSON.stringify({ type: 'hello', id: saved?.id, secret: saved?.secret, code: saved ? undefined : pairCode, name: label,
+      snapshotRefresh: true }));
   });
   ws.on('message', async raw => {
     try {
@@ -137,6 +147,7 @@ function connectHub() {
             || typeof message.secret !== 'string' || !/^[\da-f]{64}$/.test(message.secret)) throw new Error('Invalid pairing reply');
           save({ url: url.origin, id: message.id, secret: message.secret });
         }
+        snapshotRefresh = message.snapshotRefresh === true;
         connectedAt = Date.now();
         clearTimeout(welcomeDeadline);
         heartbeat = setInterval(() => {

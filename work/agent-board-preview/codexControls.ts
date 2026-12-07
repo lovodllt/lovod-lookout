@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
+import { readAsyncReplies } from './asyncQuestions.ts';
 import { CodexRpcError, connectCodex, type CodexConnection, type CodexEvent, type RpcId } from './codexRpc.ts';
 import { display, messageDigest } from './traceFields.ts';
 import type { SessionModel, Task } from './types.ts';
@@ -27,7 +28,7 @@ export class CodexControlError extends Error {
 }
 
 type QueueInput = { type: string; text?: string; url?: string };
-export type NativeQueuedMessage = { id: string; clientUserMessageId: string; input: QueueInput[] };
+export type NativeQueuedMessage = { id: string; clientUserMessageId: string; input: QueueInput[]; responsesapiClientMetadata?: Record<string, string> };
 const queueUuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 
 async function readQueue(connection: CodexConnection, threadId: string) {
@@ -101,6 +102,74 @@ export async function startCodexQueue(task: ControlTask, owned: ReadonlySet<stri
     return await startQueuedHead(connection, id, await readThread(connection, id), owned);
   } catch { /* Keep the original queue entry if Codex has not started it. */ }
   finally { connection?.close(); }
+}
+
+async function directRoute(connection: CodexConnection, threadId: string, thread: NativeThread, expected: string, answer: boolean) {
+  if (answer && thread.status?.type === 'idle' && thread.canAcceptDirectInput !== false) {
+    if ((await latestTurn(connection, threadId))?.id === expected) return 'start';
+  } else if (await currentTurn(connection, threadId, thread) === expected) {
+    return 'steer';
+  }
+}
+
+async function deliverDirect(connection: CodexConnection, threadId: string, expectedTurnId: string,
+  input: QueueInput[], route: 'start' | 'steer', clientUserMessageId?: string, responsesapiClientMetadata?: Record<string, string>) {
+  const body = { threadId, input, clientUserMessageId, ...(responsesapiClientMetadata ? { responsesapiClientMetadata } : {}) };
+  if (route === 'start') {
+    const result = await connection.request<{ turn?: { id?: string } }>('turn/start', body, 4400);
+    if (typeof result?.turn?.id !== 'string' || !result.turn.id) throw new Error('Codex did not confirm the direct turn');
+    return { state: 'processing', turnId: result.turn.id } as const;
+  }
+  const result = await connection.request<{ turnId?: string }>('turn/steer', { ...body, expectedTurnId }, 4400);
+  if (result?.turnId !== expectedTurnId) throw new Error('Codex did not confirm the expected turn');
+  return { state: 'steered', turnId: expectedTurnId } as const;
+}
+
+export async function promoteCodexQueue(task: ControlTask, queueId: string, expectedTurnId: string, questionId: string | undefined,
+  preserve: (item: NativeQueuedMessage) => void, connect = connectCodex) {
+  const threadId = toThread(task);
+  if (!threadId || !queueUuid.test(queueId)) throw new CodexControlError('无法核对这条消息在 Codex 队列中的位置。');
+  let connection: CodexConnection | undefined;
+  let item: NativeQueuedMessage | undefined;
+  let deleting = false;
+  let deleted = false;
+  try {
+    connection = await connect();
+    item = (await readQueue(connection, threadId)).find(entry => entry.id === queueId);
+    if (!item) return { state: 'unconfirmed', detail: '原队列已找不到该消息，正在等待 Codex 记录确认。' } as const;
+    if (questionId) {
+      const replies = readAsyncReplies(item.input.filter(part => part.type === 'text').map(part => part.text ?? '').join('\n'));
+      if (!replies.length || replies.some(reply => 'async:' + reply.callId !== questionId)) {
+        return { state: 'queued', queueId, detail: '无法确认原队列中的内容是这个问题的回答。' } as const;
+      }
+    }
+    const route = await directRoute(connection, threadId, await readThread(connection, threadId), expectedTurnId, Boolean(questionId));
+    if (!route) return { state: 'queued', queueId, detail: '当前回合已经变化或暂时无法接收，原消息仍在队列中。' } as const;
+    preserve(item);
+    deleting = true;
+    const removed = await connection.request<{ deleted?: boolean }>('thread/queue/delete', { threadId, queuedSubmissionId: queueId });
+    if (removed?.deleted !== true) return { state: 'unconfirmed', detail: '原队列已变化，正在等待 Codex 记录确认。' } as const;
+    deleted = true;
+    const { input, clientUserMessageId, responsesapiClientMetadata } = item;
+    return await deliverDirect(connection, threadId, expectedTurnId, input, route, clientUserMessageId, responsesapiClientMetadata);
+  } catch (error) {
+    if (!deleting || (!deleted && error instanceof CodexRpcError)) {
+      return { state: 'queued', queueId, detail: '暂时无法引导，原消息仍在队列中。' } as const;
+    }
+    if (deleted && item && error instanceof CodexRpcError) {
+      const { input, clientUserMessageId, responsesapiClientMetadata } = item;
+      try {
+        const restored = await connection!.request<{ queuedSubmission?: NativeQueuedMessage }>('thread/queue/add',
+          { threadId, input, clientUserMessageId, responsesapiClientMetadata });
+        if (restored?.queuedSubmission?.clientUserMessageId === clientUserMessageId && queueUuid.test(restored.queuedSubmission.id)) {
+          return { state: 'queued', queueId: restored.queuedSubmission.id, detail: '本轮无法接收，消息已重新排队。' } as const;
+        }
+      } catch { /* An uncertain requeue must never trigger a second send. */ }
+    }
+    return { state: 'unconfirmed', detail: '未收到引导回执，请先查看原会话。' } as const;
+  } finally {
+    connection?.close();
+  }
 }
 
 const catalog = new Map<string, { until: number; promise: Promise<SessionModel[]> }>();
@@ -252,10 +321,18 @@ export async function codexControls(task: ControlTask) {
   const watch = acquire(id);
   try {
     const connection = await watch.connection;
+    const previousPrompts = [...watch.pending];
     const thread = await readThread(connection, id);
     const status = thread.status?.type;
     const direct = thread.canAcceptDirectInput === true;
     const waitingOnQuestion = thread.status?.activeFlags?.includes('waitingOnUserInput') ?? false;
+    if (!waitingOnQuestion) {
+      for (const [key, prompt] of previousPrompts) {
+        if (watch.pending.get(key) !== prompt) continue;
+        prompt.resolve?.();
+        watch.pending.delete(key);
+      }
+    }
     if (status === 'idle' || (status === 'active' && (direct || waitingOnQuestion))) {
       await subscribeThread(connection, id, watch);
     }
@@ -272,8 +349,8 @@ export async function codexControls(task: ControlTask) {
       modelOnSend: status === 'notLoaded',
       steerTurnId,
       waitingOnQuestion,
-      prompts: [...watch.pending.values()].map(({ id: promptId, questions }) => ({
-        id: promptId,
+      prompts: [...watch.pending.values()].map(({ id: promptId, questions, submitted }) => ({
+        id: promptId, submission: submitted ? 'pending' as const : undefined,
         questions: questions.map(({ options, ...question }) => ({ ...question, options: options.map(({ label, description }) => ({ label, description })) })),
       })),
     };
@@ -394,35 +471,30 @@ export async function sendNativeCodexMessage(threadId: string, message: NativeMe
     const thread = await readThread(connection, threadId);
     const status = thread.status?.type;
     const input = [{ type: 'text', text: message.text, text_elements: [] }, ...message.images.map(url => ({ type: 'image', url }))];
-    let steerAnswer = false;
     if (message.mode === 'answer') {
       const latest = await latestTurn(connection, threadId);
-      if (!message.expectedTurnId || latest?.id !== message.expectedTurnId) {
+      const expected = message.expectedTurnId;
+      if (!expected || latest?.id !== expected) {
         return { state: 'rejected', detail: '提问所在的回合已变化，请查看原会话。' } as const;
       }
-      if (status === 'idle' && thread.canAcceptDirectInput !== false) {
+      const route = status === 'idle' && thread.canAcceptDirectInput !== false ? 'start'
+        : canSteerThread(thread) && latest.status === 'inProgress' ? 'steer' : undefined;
+      if (route) {
         attempted = true;
-        const result = await connection.request<{ turn?: { id?: string } }>('turn/start', {
-          threadId, clientUserMessageId: message.requestId, input,
-        }, 4400);
-        if (typeof result?.turn?.id !== 'string' || !result.turn.id) throw new Error('Codex did not confirm the answer turn');
-        return { state: 'processing', turnId: result.turn.id } as const;
+        return await deliverDirect(connection, threadId, expected, input, route, message.requestId);
       }
-      steerAnswer = canSteerThread(thread) && latest.status === 'inProgress';
-      // The owning instance can consume the shared queue even when its turn is not loaded here.
+      // The owning client can consume the shared queue when this server cannot steer its turn.
       if (status !== 'active' && status !== 'idle' && status !== 'notLoaded') {
         return { state: 'rejected', detail: '暂时无法确认原会话能否接收答案。' } as const;
       }
     }
-    if (message.mode === 'steer' || steerAnswer) {
+    if (message.mode === 'steer') {
       const expectedTurnId = message.expectedTurnId;
-      if (!expectedTurnId || (!steerAnswer && await currentTurn(connection, threadId, thread) !== expectedTurnId)) {
+      if (!expectedTurnId || await currentTurn(connection, threadId, thread) !== expectedTurnId) {
         return { state: 'rejected', detail: '这轮已结束或暂时无法接收引导，草稿已保留。' } as const;
       }
       attempted = true;
-      const result = await connection.request<{ turnId?: string }>('turn/steer', { threadId, expectedTurnId, input }, 4400);
-      if (result?.turnId !== expectedTurnId) throw new Error('Codex did not confirm the expected turn');
-      return { state: 'steered', turnId: expectedTurnId } as const;
+      return await deliverDirect(connection, threadId, expectedTurnId, input, 'steer', message.requestId);
     }
     if ((message.model && message.model !== thread.model) || (message.effort && message.effort !== thread.reasoningEffort)) {
       const model = message.model ?? thread.model;

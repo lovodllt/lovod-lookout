@@ -193,21 +193,30 @@ async function collectedDetail(kind: 'timeline' | 'conversation' | 'chat-image' 
   });
 }
 
+const answeredStates = new Set(['steered', 'processing', 'completed', 'interrupted']);
+
 async function answerAsyncQuestion(task: Task, questionId: string, answers: unknown) {
   if (task.tool !== 'codex' || !['CLI', '桌面端'].includes(task.surface)) throw new SessionMessageError('当前会话仅支持查看。', 409);
+  const requestId = asyncAnswerId(task.id, questionId);
+  const previous = messages.receipt(task, requestId);
+  if (previous && answeredStates.has(previous.state)) return { confirmed: true };
   const detail = await collectedDetail('questions', task.id, {});
   if (detail.status !== 200) throw new SessionMessageError('暂时无法读取待回答的问题。', detail.status);
   const prompt = (detail.body as AsyncPrompt[]).find(item => item.id === questionId);
   if (!prompt) throw new SessionMessageError('这个问题已处理或当前回合已结束。', 409);
-  const text = encodeAsyncAnswer(prompt, answers);
-  if (!text) throw new SessionMessageError('请为每个问题选择或填写有效答案。', 400);
   if (!prompt.turnId) throw new SessionMessageError('未能确认提问所在的回合，请在原会话回复。', 409);
   if (!await localCodexAvailable()) throw new SessionMessageError('本机 Codex 未开放直接回复接口，请在原会话回复。', 409);
+  if (previous?.state === 'queued') {
+    const result = await messages.promote(task, requestId, prompt.turnId, prompt.id);
+    return { confirmed: answeredStates.has(result.state), queued: result.state === 'queued', detail: result.detail };
+  }
+  const text = encodeAsyncAnswer(prompt, answers);
+  if (!text) throw new SessionMessageError('请为每个问题选择或填写有效答案。', 400);
   const receipt = await messages.submit(task, {
-    requestId: asyncAnswerId(task.id, prompt.id), text, mode: 'answer', expectedTurnId: prompt.turnId,
+    requestId, text, mode: 'answer', expectedTurnId: prompt.turnId,
   }, true);
   if (receipt.state === 'rejected') throw new SessionMessageError(receipt.detail ?? 'Codex 未接受回答。', 409);
-  return { confirmed: receipt.state === 'steered' || receipt.state === 'processing' || receipt.state === 'completed', queued: receipt.state === 'queued' };
+  return { confirmed: answeredStates.has(receipt.state), queued: receipt.state === 'queued', detail: receipt.detail };
 }
 
 async function taskMessages(request: IncomingMessage, response: ServerResponse, id: string, url: URL) {
@@ -231,13 +240,15 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
   const task = snapshot?.tasks.find(item => item.id === id);
   if (!task) { json(response, 404, { error: '当前看板已找不到这条会话。' }); return; }
   if (submit) {
-    const action = body as { type?: unknown; questionId?: unknown; answers?: unknown; model?: unknown; effort?: unknown; serviceTier?: unknown } | null;
+    const action = body as { type?: unknown; questionId?: unknown; answers?: unknown; model?: unknown; effort?: unknown;
+      messageId?: unknown; expectedTurnId?: unknown; serviceTier?: unknown } | null;
     const result = action?.type === 'answer'
       ? typeof action.questionId === 'string' && action.questionId.startsWith('async:')
         ? await answerAsyncQuestion(task, action.questionId, action.answers)
         : await answerCodexQuestion(task, action)
-      : action?.type === 'model' ? await switchCodexModel(task, action.model, action.effort)
-        : action?.type === 'service-tier' ? await switchCodexServiceTier(task, action.serviceTier)
+      : action?.type === 'steer-queued' ? await messages.promote(task, action.messageId, action.expectedTurnId)
+        : action?.type === 'model' ? await switchCodexModel(task, action.model, action.effort)
+          : action?.type === 'service-tier' ? await switchCodexServiceTier(task, action.serviceTier)
         : await messages.submit(task, body);
     json(response, 200, result);
     return;
@@ -264,14 +275,15 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
     ? await antigravityLaunchModels().then(models => ({
       models, canChangeModel: models.length > 0, modelOnSend: true, waitingOnQuestion: false, prompts: [],
     })) : undefined);
-  const asyncPrompts = !before && ['CLI', '桌面端'].includes(task.surface) ? data?.asyncQuestions?.flatMap(prompt => {
+  const asyncPrompts = !before && data && task.tool === 'codex' && ['CLI', '桌面端'].includes(task.surface) ? (data.asyncQuestions ?? []).flatMap(prompt => {
     if (!prompt.turnId) return [];
-    const receipt = result.messages.find(item => item.id === asyncAnswerId(task.id, prompt.id));
+    const receipt = messages.receipt(task, asyncAnswerId(task.id, prompt.id));
     const state = receipt?.state;
+    if (state && answeredStates.has(state)) return [];
     return [{
       id: prompt.id,
       questions: prompt.questions.map(({ options, ...question }) => ({ ...question, options: options.map(({ label }) => ({ label })) })),
-      submission: state === 'queued' ? 'queued' : state === 'sending' || state === 'steered' || state === 'processing' || state === 'unconfirmed' ? 'pending' : undefined,
+      submission: state === 'queued' ? 'queued' : state === 'sending' || state === 'unconfirmed' ? 'pending' : undefined,
     }];
   }) : undefined;
   const imagePath = '/api/v2/tasks/' + encodeURIComponent(id) + '/chat-image';
@@ -279,7 +291,10 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
     ...entry,
     images: entry.images?.map((image, index) => image ? imagePath + '?' + new URLSearchParams({ message: entry.id, index: String(index) }) : null),
   }));
-  json(response, 200, { ...result, conversation, conversationClipped: data?.conversationClipped, previousCursor: data?.previousCursor, modelDetails, controls, asyncPrompts });
+  const canSteerQueued = queue && codex?.steerTurnId
+    ? result.messages.filter(message => message.state === 'queued' && queue.some(item => item.id === message.queueId)).map(message => message.id)
+    : undefined;
+  json(response, 200, { ...result, conversation, conversationClipped: data?.conversationClipped, previousCursor: data?.previousCursor, modelDetails, controls, asyncPrompts, canSteerQueued });
 }
 
 async function taskChatImage(response: ServerResponse, id: string, url: URL) {

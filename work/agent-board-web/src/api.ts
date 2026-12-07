@@ -160,7 +160,10 @@ export const sendSessionMessage = (id: string, body: {
 }) => postSessionAction<SessionMessage>(id, body);
 
 export const answerSessionQuestion = (id: string, questionId: string, answers: Record<string, CodexQuestionAnswer>) =>
-  postSessionAction<{ confirmed: boolean; queued?: boolean }>(id, { type: "answer", questionId, answers });
+  postSessionAction<{ confirmed: boolean; queued?: boolean; detail?: string }>(id, { type: "answer", questionId, answers });
+
+export const steerQueuedMessage = (id: string, messageId: string, expectedTurnId: string) =>
+  postSessionAction<SessionMessage>(id, { type: "steer-queued", messageId, expectedTurnId });
 
 export const selectSessionModel = (id: string, model: string, effort?: string) =>
   postSessionAction<{ model: string; effort?: string }>(id, { type: "model", model, effort });

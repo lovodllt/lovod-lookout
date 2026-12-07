@@ -1,21 +1,24 @@
-import { useId, useState, type FormEvent } from "react";
+import { useId, useRef, useState, type FormEvent } from "react";
 import { ArrowUp, CircleHelp } from "lucide-react";
 import { answerSessionQuestion } from "../api";
 import type { CodexPrompt, CodexQuestionAnswer } from "../types";
 
-export function SessionQuestion({ taskId, prompt }: { taskId: string; prompt: CodexPrompt }) {
+export function SessionQuestion({ taskId, prompt, connected, onAnswered }: {
+  taskId: string; prompt: CodexPrompt; connected: boolean; onAnswered: (promptId: string) => void;
+}) {
   const namespace = useId();
   const [answers, setAnswers] = useState(() => new Map<string, CodexQuestionAnswer>());
-  const [state, setState] = useState<"idle" | "sending" | "sent" | "queued" | "unconfirmed">("idle");
+  const [state, setState] = useState<"idle" | "sending" | "unconfirmed">("idle");
+  const sending = useRef(false);
   const [error, setError] = useState("");
   const submission = state === "idle" && prompt.submission
     ? prompt.submission === "queued" ? "queued" : "unconfirmed" : state;
-  const canSubmit = prompt.questions.every(question => {
+  const canSubmit = connected && (submission === "queued" || submission === "idle" && prompt.questions.every(question => {
     const value = answers.get(question.id);
     return value?.option !== undefined || !!value?.text?.trim();
-  });
-  const sendLabel = submission === "sending" ? "发送中" : submission === "sent" ? "已回答"
-    : submission === "queued" ? "此前的回答仍在队列中"
+  }));
+  const sendLabel = submission === "sending" ? "发送中"
+    : submission === "queued" ? "立即发送已排队的回答"
       : submission === "unconfirmed" ? "等待确认回答" : "发送回答";
   function setAnswer(id: string, value: CodexQuestionAnswer) {
     setAnswers(current => new Map(current).set(id, value));
@@ -23,17 +26,25 @@ export function SessionQuestion({ taskId, prompt }: { taskId: string; prompt: Co
   }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canSubmit || submission !== "idle") return;
+    if (!canSubmit || sending.current) return;
+    sending.current = true;
     setState("sending");
     setError("");
     try {
       const result = await answerSessionQuestion(taskId, prompt.id, Object.fromEntries(answers));
-      setAnswers(new Map());
-      setState(result.confirmed ? "sent" : result.queued ? "queued" : "unconfirmed");
+      if (result.confirmed) {
+        onAnswered(prompt.id);
+      } else if (result.queued) {
+        setState("idle");
+        setError(result.detail ?? "已保存的回答仍在队列中。");
+      } else {
+        setState("unconfirmed");
+        setError(result.detail ?? "正在等待 Codex 确认回答。");
+      }
     } catch (err) {
       setState("idle");
       setError(err instanceof Error ? err.message : "无法发送回答。");
-    }
+    } finally { sending.current = false; }
   }
 
   return <form className="chat-question" onSubmit={submit} aria-label="GPT 等你回答">
@@ -63,7 +74,7 @@ export function SessionQuestion({ taskId, prompt }: { taskId: string; prompt: Co
     <div className="chat-question-actions">
       {error && <p className="chat-error" role="alert">{error}</p>}
       {submission === "queued" && <p className="chat-hint" role="status">回答已排队，等待原会话处理。</p>}
-      <button type="submit" className="chat-send" disabled={!canSubmit || submission !== "idle"} aria-label={sendLabel}
+      <button type="submit" className="chat-send" disabled={!canSubmit} aria-label={sendLabel}
         title={sendLabel} aria-busy={submission === "sending"}>
         <ArrowUp size={17} aria-hidden="true" />
       </button>

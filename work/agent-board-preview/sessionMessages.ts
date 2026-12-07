@@ -8,7 +8,7 @@ import { antigravityAvailable, antigravityConversation, antigravityWorkspace, st
 import { asyncReplyText, readAsyncReplies } from './asyncQuestions.ts';
 import { MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES } from './attachmentPolicy.ts';
 import { splitChatAttachments } from './chatAttachments.ts';
-import { queuedMessageDigest, sendNativeCodexMessage, startCodexQueue, type NativeQueuedMessage } from './codexControls.ts';
+import { promoteCodexQueue, queuedMessageDigest, sendNativeCodexMessage, startCodexQueue, type NativeQueuedMessage } from './codexControls.ts';
 import { localCodexAvailable, usesLocalCodexHome } from './codexRpc.ts';
 import { decodeImage, imageDataUrl, MAX_IMAGES, MAX_IMAGE_BYTES } from './conversationImages.ts';
 import { fileIntent, readSessionFile, withSessionFiles, type SessionFile } from './sessionFiles.ts';
@@ -37,6 +37,7 @@ type Stored = {
   state: SendResult['state'] | 'steered' | 'dispatching' | 'processing' | 'deleted' | MessageOutcome;
   created_at: number; detail: string | null; turn_id: string | null; preview_meta: string | null;
   queue_id: string | null; queue_client_id: string | null; delivery_digest: string | null;
+  promotion_input: string | null;
 };
 
 export class SessionMessageError extends Error {
@@ -160,6 +161,7 @@ export function createSessionMessages(
   } = { available: antigravityAvailable, workspace: antigravityWorkspace,
     start: (id, cwd, text, model) => startAntigravityMessage(id, cwd, text, undefined, model) },
   wakeCodexQueue = startCodexQueue,
+  promoteNativeQueue = promoteCodexQueue,
 ) {
   let store: DatabaseSync | undefined;
   let cli: { expires: number; check: Promise<boolean> } | undefined;
@@ -181,14 +183,14 @@ export function createSessionMessages(
           id TEXT PRIMARY KEY, task_id TEXT NOT NULL, digest TEXT NOT NULL,
           preview TEXT NOT NULL, mode TEXT NOT NULL, state TEXT NOT NULL,
           created_at INTEGER NOT NULL, detail TEXT, turn_id TEXT, preview_meta TEXT,
-          queue_id TEXT, queue_client_id TEXT, delivery_digest TEXT, dispatch_text TEXT, dispatch_model TEXT
+          queue_id TEXT, queue_client_id TEXT, delivery_digest TEXT, dispatch_text TEXT, dispatch_model TEXT, promotion_input TEXT
         );
         CREATE INDEX IF NOT EXISTS messages_by_task ON messages (task_id, created_at);
         CREATE UNIQUE INDEX IF NOT EXISTS messages_pending_text ON messages (task_id, digest)
           WHERE state IN ('dispatching', 'unconfirmed', 'queued');
       `);
       const columns = db.prepare('PRAGMA table_info(messages)').all();
-      for (const name of ['preview_meta', 'queue_id', 'queue_client_id', 'delivery_digest', 'dispatch_text', 'dispatch_model']) {
+      for (const name of ['preview_meta', 'queue_id', 'queue_client_id', 'delivery_digest', 'dispatch_text', 'dispatch_model', 'promotion_input']) {
         if (!columns.some(column => column.name === name)) db.exec(`ALTER TABLE messages ADD COLUMN ${name} TEXT`);
       }
       db.exec('COMMIT');
@@ -305,16 +307,63 @@ export function createSessionMessages(
     return database().prepare("SELECT * FROM messages WHERE task_id = ? AND state <> 'deleted' ORDER BY created_at DESC, rowid DESC LIMIT ?").all(taskId, limit) as Stored[];
   }
 
+  function getReceiptRow(taskId: string, id: string) {
+    if (!store && !existsSync(path)) return;
+    return database().prepare("SELECT * FROM messages WHERE task_id = ? AND id = ? AND state <> 'deleted'").get(taskId, id) as Stored | undefined;
+  }
+
+  function receipt(task: MessageTarget, id: string) {
+    const row = getReceiptRow(task.id, id);
+    if (row) return view(row);
+  }
+
+  async function promote(task: MessageTarget, id: unknown, expectedTurnId: unknown, questionId?: string) {
+    if (task.tool !== 'codex' || !taskIdPattern.test(task.id) || !['CLI', '桌面端'].includes(task.surface)) {
+      throw new SessionMessageError('当前会话不支持引导队列消息。', 409);
+    }
+    if (typeof id !== 'string' || !requestIdPattern.test(id)
+      || typeof expectedTurnId !== 'string' || !/^[\w.:-]{1,128}$/.test(expectedTurnId)) {
+      throw new SessionMessageError('请指定排队消息和当前回合。', 400);
+    }
+    const row = getReceiptRow(task.id, id);
+    if (!row) throw new SessionMessageError('找不到这条排队消息。', 404);
+    if (row.state !== 'queued') return view(row);
+    if (!row.queue_id || !requestIdPattern.test(row.queue_id) || codexWaking.has(task.id)) {
+      throw new SessionMessageError('暂时无法核对原队列，请稍后重试。', 409);
+    }
+    const db = database();
+    const startedAt = Date.now();
+    const claim = db.prepare("UPDATE messages SET state = 'dispatching', promotion_input = ? WHERE id = ? AND state = 'queued' AND queue_id = ?");
+    if (!claim.run(JSON.stringify({ startedAt }), row.id, row.queue_id).changes) return view(getReceiptRow(task.id, id)!);
+    const preserve = db.prepare('UPDATE messages SET promotion_input = ?, queue_client_id = ?, delivery_digest = ? WHERE id = ?');
+    const settle = db.prepare(`UPDATE messages SET state = ?, detail = ?, queue_id = ?, turn_id = ?,
+      promotion_input = CASE WHEN ? = 'unconfirmed' THEN promotion_input ELSE NULL END
+      WHERE id = ? AND state = 'dispatching'`);
+    sending.add(row.id);
+    try {
+      const result = await promoteNativeQueue(task, row.queue_id, expectedTurnId, questionId, item => {
+        preserve.run(JSON.stringify({ startedAt, item }), item.clientUserMessageId, queuedMessageDigest(item), row.id);
+      });
+      settle.run(result.state, 'detail' in result ? result.detail : null,
+        'queueId' in result ? result.queueId : result.state === 'unconfirmed' ? row.queue_id : null,
+        'turnId' in result ? result.turnId : null, result.state, row.id);
+      return view(getReceiptRow(task.id, id)!);
+    } finally { sending.delete(row.id); }
+  }
+
   function linkQueuedReceipts(taskId: string, queue: NativeQueuedMessage[]) {
     const outstanding = database().prepare(`
-      SELECT * FROM messages WHERE task_id = ? AND state IN ('queued', 'unconfirmed') AND turn_id IS NULL
+      SELECT * FROM messages WHERE task_id = ? AND turn_id IS NULL AND
+        (state IN ('queued', 'unconfirmed') OR state = 'dispatching' AND promotion_input IS NOT NULL)
     `).all(taskId) as Stored[];
     const entries = queue.map(item => ({ item, digest: queuedMessageDigest(item) }));
     const link = database().prepare(`
       UPDATE messages SET queue_id = ?, queue_client_id = ?, delivery_digest = ? WHERE id = ?
     `);
+    const restore = database().prepare("UPDATE messages SET state = 'queued', detail = NULL, promotion_input = NULL WHERE id = ?");
     for (const { item, digest } of entries) {
-      let receipt = outstanding.find(row => row.queue_id === item.id || row.id === item.clientUserMessageId);
+      let receipt = outstanding.find(row => row.queue_id === item.id || row.id === item.clientUserMessageId
+        || (row.queue_client_id && row.queue_client_id === item.clientUserMessageId));
       if (!receipt && entries.filter(entry => entry.digest === digest).length === 1) {
         const matches = outstanding.filter(row => !row.queue_id && (row.delivery_digest ?? row.digest) === digest);
         if (matches.length === 1) receipt = matches[0];
@@ -322,6 +371,8 @@ export function createSessionMessages(
       if (receipt && (receipt.queue_id !== item.id || receipt.queue_client_id !== item.clientUserMessageId || receipt.delivery_digest !== digest)) {
         link.run(item.id, item.clientUserMessageId, digest, receipt.id);
       }
+      if (receipt?.promotion_input && !sending.has(receipt.id)
+        && (receipt.state !== 'dispatching' || Date.now() - JSON.parse(receipt.promotion_input).startedAt > 30_000)) restore.run(receipt.id);
     }
   }
 
@@ -338,7 +389,7 @@ export function createSessionMessages(
       : ['queued', 'steered', 'unconfirmed', 'dispatching', 'processing'];
     if (evidence && recent.some(row => activeStates.includes(row.state))) {
       const noteInput = database().prepare(`
-        UPDATE messages SET state = CASE WHEN state IN ('completed', 'interrupted') THEN state ELSE 'processing' END, turn_id = ?
+        UPDATE messages SET state = CASE WHEN state IN ('completed', 'interrupted') THEN state ELSE 'processing' END, turn_id = ?, promotion_input = NULL
         WHERE id = ? AND state IN ('queued', 'steered', 'unconfirmed', 'dispatching', 'processing', 'completed', 'interrupted') AND turn_id IS NULL
           AND NOT EXISTS (SELECT 1 FROM messages WHERE task_id = ? AND COALESCE(delivery_digest, digest) = ? AND turn_id = ?)
       `);
@@ -385,6 +436,7 @@ export function createSessionMessages(
     const existing = () => {
       const row = find.get(body.id) as Stored | undefined;
       if (!row) return;
+      if (directAnswer && row.task_id === task.id && row.mode === body.intent && row.state === 'rejected') return;
       if (row.task_id !== task.id || row.digest !== body.digest || row.mode !== body.intent) {
         throw new SessionMessageError('此发送请求已用于另一条指令。', 409);
       }
@@ -460,5 +512,5 @@ export function createSessionMessages(
     store = undefined;
   }
 
-  return { list, submit, dispatchReady, close };
+  return { list, submit, receipt, promote, dispatchReady, close };
 }

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowDown, ArrowUp, ArrowUpRight, ChevronRight, FileText, ImageIcon, MessageSquareText, Mic, Plus, Square, X } from "lucide-react";
-import { MessageRequestError, readEarlierMessages, selectSessionModel, selectSessionServiceTier, sendSessionMessage, useSessionMessages } from "../api";
+import { MessageRequestError, readEarlierMessages, selectSessionModel, selectSessionServiceTier, sendSessionMessage, steerQueuedMessage, useSessionMessages } from "../api";
 import { ANDROID, loadBoardImage } from "../boardTransport";
 import { dictation, dictationError, type DictationStatus } from "../dictation";
 import { duration, TOOL_META } from "../format";
@@ -57,8 +57,8 @@ function MessageContents({ text, role, images, files }: Pick<ConversationEntry, 
   </>;
 }
 
-function ChatBubble({ text, role, at, images, files, tool, receipt }: Omit<ConversationEntry, "id"> & {
-  tool: Task["tool"]; receipt?: SessionMessage;
+function ChatBubble({ text, role, at, images, files, tool, receipt, onSteer, steering }: Omit<ConversationEntry, "id"> & {
+  tool: Task["tool"]; receipt?: SessionMessage; onSteer?: () => void; steering?: boolean;
 }) {
   const date = new Date(at);
   return (
@@ -72,7 +72,10 @@ function ChatBubble({ text, role, at, images, files, tool, receipt }: Omit<Conve
         <MessageContents text={text} role={role} images={images} files={files} />
         {receipt && (
           <div className="chat-receipt" aria-live="polite">
-            <span className={`receipt-${receipt.state}`}>{receiptLabels[receipt.state]}</span>
+            <div className="chat-receipt-line">
+              <span className={`receipt-${receipt.state}`}>{receiptLabels[receipt.state]}</span>
+              {onSteer && <button type="button" className="chat-queue-steer" disabled={steering} onClick={onSteer}>立即引导</button>}
+            </div>
             {receipt.detail && receipt.state !== "processing" && receipt.state !== "completed" && <small>{receipt.detail}</small>}
           </div>
         )}
@@ -143,6 +146,10 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
   const [changingModel, setChangingModel] = useState(false);
   const [busy, setBusy] = useState(false);
   const [received, setReceived] = useState<SessionMessage[]>([]);
+  const [answered, setAnswered] = useState(() => new Set<string>());
+  const [queueUpdates, setQueueUpdates] = useState(() => new Map<string, { fromQueue?: string; receipt: SessionMessage; at: number }>());
+  const [promoting, setPromoting] = useState(false);
+  const promotingQueue = useRef(false);
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   const [readingFiles, setReadingFiles] = useState(false);
   const [error, setError] = useState("");
@@ -168,7 +175,10 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
   const conversationIds = new Set(conversation.map(item => item.id));
   const receipts = [...messages.map(item => {
     const local = received.find(message => item.id === message.id);
-    return { ...item, text: local?.text ?? item.text, images: local?.images ?? item.images, files: local?.files ?? item.files };
+    const promotion = queueUpdates.get(item.id);
+    const latest = promotion && (history.at ?? 0) <= promotion.at && item.state === "queued" && item.queueId === promotion.fromQueue
+      ? promotion.receipt : item;
+    return { ...latest, text: local?.text ?? latest.text, images: local?.images ?? latest.images, files: local?.files ?? latest.files };
   }),
     ...received.filter(local => !messages.some(item => item.id === local.id))]
     .sort((a, b) => a.at - b.at);
@@ -189,17 +199,22 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
   ].sort((left, right) => left.entry.at - right.entry.at);
   const userIndices = ordered.flatMap(({ entry }, index) => entry.role === "user" ? [index] : []);
   const userStart = (messageLimit === "all" ? userIndices[0] : userIndices.at(-messageLimit) ?? userIndices[0]) ?? -1;
-  const visible = userStart < 0 ? [] : ordered.slice(userStart);
+  const visible = userStart < 0 ? [] : ordered.filter((row, index) => index >= userStart || row.receipt?.state === "queued");
   const foundPending = pending.current && messages.some(item => item.id === pending.current?.requestId);
   const controls = history.data?.controls;
   const reported = history.data?.modelDetails ?? (controls?.model || controls?.effort
     ? { model: controls.model, effort: controls.effort, source: "current" as const } : undefined);
-  const prompt = controls?.prompts[0] ?? history.data?.asyncPrompts?.[0];
-  const waitingForQuestion = !!prompt || !!controls?.waitingOnQuestion || task.waiting?.reason === "question";
+  const nativePrompts = controls?.prompts ?? [];
+  const asyncPrompts = history.data?.asyncPrompts;
+  const prompt = nativePrompts.find(item => !answered.has(item.id)) ?? asyncPrompts?.find(item => !answered.has(item.id));
+  const awaitingNative = controls?.waitingOnQuestion && (!nativePrompts.length || nativePrompts.some(item => !answered.has(item.id)));
+  const waitingForQuestion = !!prompt || !!awaitingNative
+    || (asyncPrompts === undefined && !answered.has(task.questionKey ?? "") && (task.waiting?.reason === "question" || !!task.questionKey));
+  const replyFirst = task.tool === "codex" && waitingForQuestion;
   const mode = canConnect && !history.error ? history.data?.mode : undefined;
   const canDraft = canConnect && Boolean(history.data?.canDraft || history.data?.mode);
   const steerTurnId = canConnect && !history.error && !waitingForQuestion ? controls?.steerTurnId : undefined;
-  const primaryAction = pending.current?.mode ?? mode ?? (steerTurnId ? "steer" : undefined);
+  const primaryAction = replyFirst ? undefined : pending.current?.mode ?? mode ?? (steerTurnId ? "steer" : undefined);
   const chosenModel = model || reported?.model || "";
   const chosenEffort = model ? effort : reported?.effort ?? "";
   const reportedTier = controls?.serviceTier ?? history.data?.modelDetails?.serviceTier;
@@ -233,6 +248,7 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
     : primaryAction === "steer" ? "引导本轮" : "发送";
   const composerIssue = (error && !foundPending ? error : undefined)
     ?? (history.error ? "连接暂时中断，正在重连。" : undefined)
+    ?? (replyFirst && !prompt ? "请在原 Codex 会话中回复当前问题。" : undefined)
     ?? (textTooLong ? "指令和文本附件合计最多 8000 个字符。" : undefined)
     ?? (imagesUnavailable ? "当前无法发送图片，请移除附件或重连 Codex 服务。" : undefined)
     ?? (filesUnavailable ? "当前会话无法接收文档，请重连或移除对应附件。" : undefined)
@@ -467,6 +483,23 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
     if (primaryAction) await sendDraft(primaryAction);
   }
 
+  async function promoteQueued(receipt: SessionMessage) {
+    if (!steerTurnId || promotingQueue.current) return;
+    promotingQueue.current = true;
+    setPromoting(true);
+    setError("");
+    try {
+      const result = await steerQueuedMessage(task.id, receipt.id, steerTurnId);
+      setQueueUpdates(current => new Map(current).set(receipt.id, { fromQueue: receipt.queueId, receipt: result, at: Date.now() }));
+      if (result.state === "queued" || result.state === "unconfirmed") setError(result.detail ?? "暂时无法确认本轮引导。");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "未收到引导回执，请查看会话。");
+    } finally {
+      promotingQueue.current = false;
+      setPromoting(false);
+    }
+  }
+
   async function sendDraft(action: MessageAction) {
     if (sending.current || !(action === primaryAction ? canSubmit : action === "steer" && showSteer && canSend)) return;
     if (action === "steer" ? !steerTurnId && pending.current?.mode !== "steer" : !mode) return;
@@ -554,15 +587,20 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
               </p>
             )}
             <ol className="chat-log" ref={log}>
-              {presentationRows(visible).map(row => "notes" in row
-                ? <AssistantProcess key={`process:${row.notes[0].id}`} {...row} />
-                : <ChatBubble key={row.entry.id} {...row.entry} tool={task.tool} receipt={row.receipt} />)}
+              {presentationRows(visible).map(row => {
+                if ("notes" in row) return <AssistantProcess key={`process:${row.notes[0].id}`} {...row} />;
+                const receipt = row.receipt;
+                const canPromote = receipt?.state === "queued" && steerTurnId && history.data?.canSteerQueued?.includes(receipt.id);
+                return <ChatBubble key={row.entry.id} {...row.entry} tool={task.tool} receipt={receipt}
+                  steering={promoting} onSteer={canPromote ? () => void promoteQueued(receipt) : undefined} />;
+              })}
             </ol>
           </div>
           {showLatest && <button type="button" className="chat-jump" onClick={scrollToLatest}><ArrowDown size={14} />回到最新</button>}
         </div>
         <div className="chat-footer">
-        {prompt && <SessionQuestion taskId={task.id} prompt={prompt} key={prompt.id} />}
+        {prompt && <SessionQuestion taskId={task.id} prompt={prompt} key={prompt.id} connected={canConnect && !history.error}
+          onAnswered={id => setAnswered(current => new Set(current).add(id))} />}
         {canConnect ? (
           <form onSubmit={submit} className="chat-composer" onDragOver={event => {
             if (event.dataTransfer.types.includes("Files")) event.preventDefault();

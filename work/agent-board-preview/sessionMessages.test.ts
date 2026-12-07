@@ -6,9 +6,10 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { parseAntigravity } from './activities.ts';
+import { encodeAsyncAnswer, readAsyncPrompt } from './asyncQuestions.ts';
 import { createSessionMessages, type MessageAction } from './sessionMessages.ts';
-import { sendNativeCodexMessage, startCodexQueue } from './codexControls.ts';
-import type { CodexConnection } from './codexRpc.ts';
+import { promoteCodexQueue, sendNativeCodexMessage, startCodexQueue } from './codexControls.ts';
+import { CodexRpcError, type CodexConnection } from './codexRpc.ts';
 import { messageDigest } from './traceFields.ts';
 
 test('intervention queues an active thread once and updates only from matching turn evidence', async () => {
@@ -153,7 +154,8 @@ test('Codex sends steering only to the expected active turn', async () => {
   assert.equal((await sendNativeCodexMessage('thread', request, async () => connection)).state, 'steered');
   assert.deepEqual(methods.map(item => item.method), ['thread/read', 'thread/turns/list', 'turn/steer']);
   assert.deepEqual(methods.at(-1)?.params, {
-    threadId: 'thread', expectedTurnId: 'active-turn', input: [{ type: 'text', text: message.text, text_elements: [] }],
+    threadId: 'thread', expectedTurnId: 'active-turn', clientUserMessageId: request.requestId,
+    input: [{ type: 'text', text: message.text, text_elements: [] }],
   });
   turn = 'next-turn';
   assert.equal((await sendNativeCodexMessage('thread', request, async () => connection)).state, 'rejected');
@@ -208,6 +210,147 @@ test('a Codex question reply goes directly to its turn and never enters the mess
   assert.equal(methods.filter(method => method === 'turn/steer').length, 1);
   assert.equal(methods.filter(method => method === 'turn/start').length, 1);
   assert.equal(methods.some(method => method.startsWith('thread/queue/')), false);
+});
+
+test('a rejected direct answer can be retried and an accepted answer keeps its receipt', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'board-answer-retry-'));
+  const task = { id: 'codex:' + randomUUID(), tool: 'codex', surface: '桌面端', status: 'needs-you' } as const;
+  const id = randomUUID();
+  const calls: string[] = [];
+  const messages = createSessionMessages(join(dir, 'messages.sqlite'), async (_thread, text, mode) => {
+    assert.equal(mode, 'answer');
+    calls.push(text);
+    return calls.length === 1 ? { state: 'rejected' } : { state: 'steered', turnId: 'prompt-turn' };
+  });
+  try {
+    const body = { requestId: id, text: '旧回答', mode: 'answer', expectedTurnId: 'prompt-turn' };
+    assert.equal((await messages.submit(task, body, true)).state, 'rejected');
+    const retry = { ...body, text: '新回答' };
+    assert.equal((await messages.submit(task, retry, true)).state, 'steered');
+    assert.equal((await messages.submit(task, retry, true)).state, 'steered');
+    assert.equal(messages.receipt(task, id)?.state, 'steered');
+    assert.deepEqual(calls, ['旧回答', '新回答']);
+  } finally {
+    messages.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('moving an existing Codex queue item preserves the full input and handles races', async () => {
+  const id = randomUUID();
+  const task = { id: 'codex:' + id, tool: 'codex', surface: '桌面端', status: 'working' } as const;
+  const item = {
+    id: randomUUID(), clientUserMessageId: randomUUID(),
+    input: [{ type: 'text', text: '原文和附件引用', text_elements: [] }, { type: 'image', url: 'data:image/png;base64,fixture' }],
+  };
+  const restored = randomUUID();
+  const calls: string[] = [];
+  let existingTurn = 'active-turn';
+  let remove = true;
+  let outcome: 'success' | 'reject' | 'timeout' = 'success';
+  const connection = {
+    async request(method: string, body: { input?: unknown; clientUserMessageId?: string; queuedSubmissionId?: string; expectedTurnId?: string }) {
+      calls.push(method);
+      if (method === 'thread/read') return { thread: { id, status: { type: 'active' } } };
+      if (method === 'thread/turns/list') return { data: [{ id: existingTurn, status: 'inProgress' }] };
+      if (method === 'thread/queue/list') return { data: [item] };
+      if (method === 'thread/queue/delete') {
+        assert.equal(body.queuedSubmissionId, item.id);
+        return { deleted: remove };
+      }
+      if (method === 'turn/steer' || method === 'thread/queue/add') {
+        assert.deepEqual(body.input, item.input);
+        assert.equal(body.clientUserMessageId, item.clientUserMessageId);
+        if (method === 'thread/queue/add') return { queuedSubmission: { ...item, id: restored } };
+        assert.equal(body.expectedTurnId, existingTurn);
+        if (outcome === 'reject') throw new CodexRpcError('The turn ended');
+        if (outcome === 'timeout') throw new Error('The response was lost');
+        return { turnId: existingTurn };
+      }
+      throw new Error('Unexpected method ' + method);
+    },
+    close() {},
+  } as CodexConnection;
+  const promote = () => {
+    calls.length = 0;
+    return promoteCodexQueue(task, item.id, 'active-turn', undefined, saved => {
+      assert.deepEqual(saved, item);
+      calls.push('preserve');
+    }, async () => connection);
+  };
+  assert.deepEqual(await promote(), { state: 'steered', turnId: existingTurn });
+  assert.deepEqual(calls.slice(-3), ['preserve', 'thread/queue/delete', 'turn/steer']);
+  remove = false;
+  assert.equal((await promote()).state, 'unconfirmed');
+  assert.equal(calls.at(-1), 'thread/queue/delete');
+  remove = true;
+  outcome = 'reject';
+  assert.equal((await promote()).queueId, restored);
+  assert.equal(calls.at(-1), 'thread/queue/add');
+  outcome = 'timeout';
+  assert.equal((await promote()).state, 'unconfirmed');
+  assert.equal(calls.at(-1), 'turn/steer');
+  existingTurn = 'next-turn';
+  assert.equal((await promote()).state, 'queued');
+  assert.equal(calls.includes('thread/queue/delete'), false);
+});
+
+test('an older queued async answer starts directly on the matching idle session', async () => {
+  const id = randomUUID();
+  const task = { id: 'codex:' + id, tool: 'codex', surface: '桌面端', status: 'needs-you' } as const;
+  const prompt = readAsyncPrompt('asked', 'prompt-turn', [{ title: '问题' }])!;
+  const text = encodeAsyncAnswer(prompt, { [prompt.questions[0].id]: { text: '回答' } })!;
+  const item = { id: randomUUID(), clientUserMessageId: randomUUID(), input: [{ type: 'text', text }] };
+  const calls: string[] = [];
+  const connection = {
+    async request(method: string, body: { input?: unknown; clientUserMessageId?: string }) {
+      calls.push(method);
+      if (method === 'thread/read') return { thread: { id, status: { type: 'idle' } } };
+      if (method === 'thread/turns/list') return { data: [{ id: 'prompt-turn', status: 'completed' }] };
+      if (method === 'thread/queue/list') return { data: [item] };
+      if (method === 'thread/queue/delete') return { deleted: true };
+      if (method === 'turn/start') {
+        assert.deepEqual(body.input, item.input);
+        assert.equal(body.clientUserMessageId, item.clientUserMessageId);
+        return { turn: { id: 'reply-turn' } };
+      }
+      throw new Error('Unexpected method ' + method);
+    },
+    close() {},
+  } as CodexConnection;
+  const promote = (questionId: string) => promoteCodexQueue(task, item.id, 'prompt-turn', questionId, () => {}, async () => connection);
+  assert.equal((await promote('async:another-question')).state, 'queued');
+  assert.equal(calls.includes('thread/queue/delete'), false);
+  assert.deepEqual(await promote(prompt.id), { state: 'processing', turnId: 'reply-turn' });
+  assert.deepEqual(calls.slice(-2), ['thread/queue/delete', 'turn/start']);
+});
+
+test('only one request can steer a board-owned queued receipt', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'board-promote-'));
+  const task = { id: 'codex:' + randomUUID(), tool: 'codex', surface: '桌面端', status: 'working' } as const;
+  const body = { requestId: randomUUID(), text: '已排队消息', mode: 'queue' };
+  const item = { id: randomUUID(), clientUserMessageId: body.requestId, input: [{ type: 'text', text: body.text }] };
+  let moves = 0;
+  const messages = createSessionMessages(join(dir, 'messages.sqlite'), async () => ({ state: 'queued', queueId: item.id }),
+    async () => true, undefined, undefined, async (_task, queueId, expected, _question, preserve) => {
+      assert.equal(queueId, item.id);
+      moves++;
+      preserve(item);
+      await new Promise(resolve => setImmediate(resolve));
+      return { state: 'steered', turnId: expected };
+    });
+  try {
+    await messages.submit(task, body);
+    await assert.rejects(messages.promote({ ...task, id: 'codex:' + randomUUID() }, body.requestId, 'now'), { status: 404 });
+    const results = await Promise.all([messages.promote(task, body.requestId, 'now'), messages.promote(task, body.requestId, 'now')]);
+    assert.deepEqual(results.map(result => result.state).sort(), ['sending', 'steered']);
+    assert.equal((await messages.promote(task, body.requestId, 'now')).state, 'steered');
+    assert.equal((await messages.submit(task, body)).state, 'steered');
+    assert.equal(moves, 1);
+  } finally {
+    messages.close();
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('Codex starts an owned queue head once its live thread is idle', async () => {

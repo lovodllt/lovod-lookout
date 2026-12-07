@@ -554,6 +554,53 @@ test('Antigravity queue survives reopening and sends in order only after the act
   }
 });
 
+test('Antigravity releases its queue when the matching transcript ends without a CLI result', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'board-agy-transcript-end-'));
+  const id = 'antigravity-cli:' + randomUUID();
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const oldTurn = { startedAt: now - 20_000, endedAt: now - 10_000 };
+  const idle = { id, tool: 'gemini', surface: 'Antigravity CLI', status: 'idle', turn: oldTurn } as const;
+  const active = { ...idle, status: 'working' } as const;
+  const delivered: string[] = [];
+  const completions: string[] = [];
+  const matched = Promise.withResolvers<{ state: 'completed' | 'interrupted' }>();
+  const messages = createSessionMessages(join(dir, 'messages.sqlite'), undefined, undefined, {
+    available: async () => true, workspace: async () => dir,
+    start(_id, _cwd, text) {
+      delivered.push(text);
+      const started = Promise.resolve({ state: 'processing' } as const);
+      return delivered.length === 1 ? { started, done: matched.promise, finishFromHistory(outcome) {
+        completions.push(outcome);
+        matched.resolve({ state: outcome });
+      } } : { started, done: Promise.resolve({ state: 'completed' }) };
+    },
+  });
+  t.after(async () => { messages.close(); await rm(dir, { recursive: true, force: true }); });
+  const startedAt = now;
+  const head = await messages.submit(idle, { requestId: randomUUID(), text: '先发送这条', mode: 'resume' });
+  await new Promise(resolve => setImmediate(resolve));
+  const next = await messages.submit(active, { requestId: randomUUID(), text: '队列里的下一条', mode: 'queue' });
+  assert.deepEqual(delivered, ['先发送这条']);
+  now += 5000;
+  const ended = { ...idle, turn: { startedAt, endedAt: now } };
+  const evidence = { inputs: [{ digest: messageDigest('另一条指令'), at: startedAt, turnId: 'first' }],
+    turns: [{ turnId: 'first', outcome: 'completed' as const }] };
+  await messages.dispatchReady([ended], async () => evidence);
+  assert.deepEqual(completions, []);
+  now += 5000;
+  evidence.inputs[0].digest = messageDigest('先发送这条');
+  await messages.dispatchReady([active], async () => evidence);
+  assert.deepEqual(completions, []);
+  await messages.dispatchReady([ended], async () => evidence);
+  assert.deepEqual(completions, ['completed']);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(messages.receipt(idle, head.id)?.state, 'completed');
+  await messages.dispatchReady([ended], async () => evidence);
+  assert.deepEqual(delivered, ['先发送这条', '队列里的下一条']);
+  assert.equal(messages.receipt(idle, next.id)?.state, 'completed');
+});
+
 test('Antigravity returns a queue receipt before its native handshake', { timeout: 3000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'board-agy-handshake-'));
   const task = { id: 'antigravity-cli:' + randomUUID(), tool: 'gemini', surface: 'Antigravity CLI', status: 'idle' } as const;

@@ -122,7 +122,10 @@ collector.on('message', ({ kind, body, serial, status }) => {
     snapshot = body;
     publishSnapshot();
     ready();
-    void messages.dispatchReady(body.tasks).catch(() => console.error('Could not process the session message queue'));
+    void messages.dispatchReady(body.tasks, async id => {
+      const detail = await collectedDetail('message-evidence', id, {});
+      if (detail.status === 200) return detail.body as MessageEvents;
+    }).catch(() => console.error('Could not process the session message queue'));
   }
   if (kind === 'unavailable') ready();
   if (kind === 'detail') pending.get(serial)?.({ status, body });
@@ -178,7 +181,7 @@ async function apiSettings(request: IncomingMessage, response: ServerResponse, o
   json(response, 200, result.view);
 }
 
-async function collectedDetail(kind: 'timeline' | 'conversation' | 'chat-image' | 'questions', id: string, options: {
+async function collectedDetail(kind: 'timeline' | 'conversation' | 'chat-image' | 'questions' | 'message-evidence', id: string, options: {
   limit?: number; maxBytes?: number; before?: string; message?: string; index?: number;
 }) {
   await initial;

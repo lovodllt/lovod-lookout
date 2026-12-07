@@ -29,7 +29,11 @@ export type MessageAction = MessageMode | 'steer' | 'answer';
 export type MessageOutcome = 'completed' | 'interrupted';
 export type MessageTurn = { turnId: string; outcome: MessageOutcome };
 export type MessageEvents = { inputs: MessageEvidence[]; turns: MessageTurn[] };
-type MessageTarget = Pick<Task, 'id' | 'tool' | 'surface' | 'status' | 'cwd'>;
+type MessageTarget = Pick<Task, 'id' | 'tool' | 'surface' | 'status' | 'cwd' | 'turn'>;
+type AntigravityExecution = Omit<ReturnType<typeof startAntigravityMessage>, 'finishFromHistory'>
+  & Partial<Pick<ReturnType<typeof startAntigravityMessage>, 'finishFromHistory'>>;
+type AntigravityRun = { id: string; startedAt: number; priorTurnAt?: number; execution?: AntigravityExecution; checkedAt?: number; checking?: boolean };
+type ReadMessageEvidence = (id: string) => Promise<MessageEvents | undefined>;
 type SendResult = { state: 'queued' | 'steered' | 'processing' | 'rejected' | 'unconfirmed'; detail?: string; queueId?: string; turnId?: string };
 type SendOptions = { model?: string; effort?: string; mayResume: boolean; expectedTurnId?: string };
 type Stored = {
@@ -157,7 +161,7 @@ export function createSessionMessages(
   canQueue = async () => await localCodexAvailable() || Boolean(await codexQueueCli()),
   agy: {
     available: typeof antigravityAvailable; workspace: typeof antigravityWorkspace;
-    start: (id: string, cwd: string, text: string, model?: string) => ReturnType<typeof startAntigravityMessage>;
+    start: (id: string, cwd: string, text: string, model?: string) => AntigravityExecution;
     models?: typeof antigravityLaunchModels;
   } = { available: antigravityAvailable, workspace: antigravityWorkspace,
     start: (id, cwd, text, model) => startAntigravityMessage(id, cwd, text, undefined, model) },
@@ -169,7 +173,7 @@ export function createSessionMessages(
   let cli: { expires: number; check: Promise<boolean> } | undefined;
   let agyCli: { expires: number; check: Promise<boolean> } | undefined;
   const sending = new Set<string>();
-  const agyRunning = new Map<string, string>();
+  const agyRunning = new Map<string, AntigravityRun>();
   const codexWaking = new Set<string>();
 
   function database() {
@@ -230,9 +234,9 @@ export function createSessionMessages(
     return { mode } as const;
   }
 
-  async function dispatchReady(tasks: MessageTarget[]) {
+  async function dispatchReady(tasks: MessageTarget[], readEvidence?: ReadMessageEvidence) {
     if (!store && !existsSync(path)) return;
-    await Promise.all([dispatchAntigravityReady(tasks), dispatchCodexReady(tasks)]);
+    await Promise.all([dispatchAntigravityReady(tasks, readEvidence), dispatchCodexReady(tasks)]);
   }
 
   async function dispatchCodexReady(tasks: MessageTarget[]) {
@@ -253,8 +257,32 @@ export function createSessionMessages(
     }));
   }
 
-  async function dispatchAntigravityReady(tasks: MessageTarget[]) {
-    const ready = tasks.filter(task => antigravityConversation(task) && task.status !== 'unknown' && !agyBusy(task));
+  async function settleAntigravityRun(task: MessageTarget, run: AntigravityRun, readEvidence?: ReadMessageEvidence) {
+    const finish = run.execution?.finishFromHistory;
+    const earliest = Math.floor(run.startedAt / 1000) * 1000;
+    if (!finish || !readEvidence || run.checking || (run.checkedAt && Date.now() - run.checkedAt < 4000)
+      || (task.turn?.endedAt !== undefined && task.turn.endedAt < earliest)) return;
+    const row = getReceiptRow(task.id, run.id);
+    if (!row || row.state !== 'processing') return;
+    run.checking = true;
+    run.checkedAt = Date.now();
+    try {
+      const events = await readEvidence(task.id);
+      if (agyRunning.get(task.id) !== run || !events) return;
+      const input = events.inputs.findLast(item => item.digest === (row.delivery_digest ?? row.digest)
+        && item.at >= earliest && (run.priorTurnAt === undefined || item.at > run.priorTurnAt)
+        && (row.turn_id === null || item.turnId === row.turn_id)
+        && (task.turn === undefined || item.at === task.turn.startedAt));
+      const turn = input && events.turns.find(item => item.turnId === input.turnId);
+      if (!turn) return;
+      database().prepare("UPDATE messages SET turn_id = ? WHERE id = ? AND state = 'processing' AND turn_id IS NULL")
+        .run(turn.turnId, run.id);
+      finish(turn.outcome);
+    } finally { run.checking = false; }
+  }
+
+  async function dispatchAntigravityReady(tasks: MessageTarget[], readEvidence?: ReadMessageEvidence) {
+    const ready = tasks.filter(task => antigravityConversation(task) && !['working', 'needs-you', 'unknown'].includes(task.status));
     if (!ready.length) return;
     const db = database();
     const next = db.prepare("SELECT id, dispatch_text, dispatch_model FROM messages WHERE task_id = ? AND state = 'queued' AND dispatch_text IS NOT NULL ORDER BY created_at, rowid LIMIT 1");
@@ -262,18 +290,22 @@ export function createSessionMessages(
     const accepted = db.prepare("UPDATE messages SET state = ?, detail = ? WHERE id = ? AND state = 'dispatching'");
     const settled = db.prepare("UPDATE messages SET state = ?, detail = ? WHERE id = ? AND state IN ('processing', 'unconfirmed')");
     await Promise.all(ready.map(async task => {
-      if (agyBusy(task)) return;
+      const active = agyRunning.get(task.id);
+      if (active) { await settleAntigravityRun(task, active, readEvidence); return; }
       const queued = next.get(task.id) as { id: string; dispatch_text: string; dispatch_model?: string } | undefined;
       if (!queued) return;
       const id = antigravityConversation(task)!;
-      agyRunning.set(task.id, queued.id);
+      const run: AntigravityRun = { id: queued.id, startedAt: Date.now(), priorTurnAt: task.turn?.startedAt };
+      agyRunning.set(task.id, run);
       let launched = false;
       try {
         const cap = await capability(task);
         if (!cap.mode) return;
         const cwd = await agy.workspace(task, id);
         if (!cwd || !claim.run(queued.id).changes) return;
+        run.startedAt = Date.now();
         const execution = agy.start(id, cwd, queued.dispatch_text, queued.dispatch_model ?? undefined);
+        run.execution = execution;
         const ack = await execution.started;
         accepted.run(ack.state, ack.detail ?? null, queued.id);
         launched = true;
@@ -289,7 +321,7 @@ export function createSessionMessages(
   }
 
   function view(row: Stored) {
-    const active = sending.has(row.id) || agyRunning.get(row.task_id) === row.id;
+    const active = sending.has(row.id) || agyRunning.get(row.task_id)?.id === row.id;
     const state = row.state === 'dispatching' ? active ? 'sending' : 'unconfirmed' : row.state;
     const meta = row.preview_meta ? JSON.parse(row.preview_meta) as { files: { name: string }[]; imageCount: number } : undefined;
     return {
@@ -431,7 +463,8 @@ export function createSessionMessages(
           AND NOT EXISTS (SELECT 1 FROM messages WHERE task_id = ? AND COALESCE(delivery_digest, digest) = ? AND turn_id = ?)
       `);
       const noteSteer = database().prepare("UPDATE messages SET turn_id = ? WHERE id = ? AND turn_id IS NULL AND state = 'steered'");
-      const noteEnd = database().prepare("UPDATE messages SET state = ?, detail = NULL WHERE id = ? AND turn_id = ? AND state IN ('processing', 'steered')");
+      const noteEnd = database().prepare(`UPDATE messages SET state = ?, detail = NULL WHERE id = ? AND turn_id = ?
+        AND (state IN ('processing', 'steered') OR (state = 'interrupted' AND ? = 'completed'))`);
       for (const row of recent.reverse()) {
         if (sending.has(row.id) || !activeStates.includes(row.state)) continue;
         if (!row.turn_id && row.state === 'steered') {
@@ -453,7 +486,7 @@ export function createSessionMessages(
           }
         }
         const turn = row.turn_id && evidence.turns.find(item => item.turnId === row.turn_id);
-        if (turn && (!agyId || !agyRunning.has(task.id))) noteEnd.run(turn.outcome, row.id, turn.turnId);
+        if (turn && (!agyId || !agyRunning.has(task.id))) noteEnd.run(turn.outcome, row.id, turn.turnId, turn.outcome);
       }
       recent = rows(task.id, receiptLimit);
     }

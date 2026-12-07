@@ -92,3 +92,23 @@ process.exitCode = 1;`, { mode: 0o700 });
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('a finished Antigravity child cannot keep the queue open', { timeout: 6_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'board-agy-finished-child-'));
+  const child = join(dir, 'fake-agy');
+  const id = randomUUID();
+  await writeFile(child, `#!${process.execPath}
+const id = process.argv[process.argv.indexOf('--conversation') + 1];
+process.on('SIGTERM', () => {});
+console.log(JSON.stringify({event:'init',conversation_id:id}));
+process.stdin.resume();
+process.stdin.on('end', () => {
+  console.log(JSON.stringify({event:'result',result:{conversation_id:id,status:'SUCCESS'}}));
+  setInterval(() => {}, 1000);
+});`, { mode: 0o700 });
+  try {
+    const execution = startAntigravityMessage(id, dir, '前一轮', child);
+    assert.equal((await execution.started).state, 'processing');
+    assert.deepEqual(await execution.done, { state: 'completed' });
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

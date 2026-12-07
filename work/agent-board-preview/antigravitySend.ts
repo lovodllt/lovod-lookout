@@ -11,6 +11,7 @@ import type { Task } from './types.ts';
 const run = promisify(execFile);
 const conversationPattern = /^antigravity-cli:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
 const RESTORE_TIMEOUT_MS = 45_000;
+const EXIT_GRACE_MS = 1_000;
 const agyHome = () => join(homedir(), '.gemini', 'antigravity-cli');
 type Target = Pick<Task, 'id' | 'tool' | 'surface' | 'cwd'>;
 type Result = { state: 'processing' | 'completed' | 'interrupted' | 'rejected' | 'unconfirmed'; detail?: string; conversationId?: string };
@@ -98,32 +99,43 @@ export function startAntigravityMessage(id: string | undefined, cwd: string, tex
   let conversationId = id;
   let diagnostic = '';
   let terminal: Result | undefined;
-  const deadline = setTimeout(() => {
-    terminal = { state: 'rejected', detail: explain(diagnostic, 'Antigravity CLI 未能在限时内打开会话。') };
-    accept(terminal);
-    child.kill();
-  }, RESTORE_TIMEOUT_MS);
+  let stopTimer: ReturnType<typeof setTimeout> | undefined;
+  let forceTimer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = setTimeout(() => complete({ state: 'rejected',
+    detail: explain(diagnostic, 'Antigravity CLI 未能在限时内打开会话。') }, 0), RESTORE_TIMEOUT_MS);
+
+  function complete(result: Result, grace = EXIT_GRACE_MS) {
+    if (terminal) return;
+    terminal = result;
+    clearTimeout(deadline);
+    accept(result);
+    // Wait for the owned process to exit before allowing another process to resume this conversation.
+    stopTimer = setTimeout(() => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      child.kill();
+      forceTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      }, EXIT_GRACE_MS);
+    }, grace);
+  }
+
   child.stderr.on('data', raw => { if (diagnostic.length < 2500) diagnostic += String(raw).slice(0, 2500); });
   child.stdin.on('error', () => {
-    terminal = { state: sent ? 'unconfirmed' : 'rejected', detail: 'Antigravity CLI 未收到完整消息。' };
-    accept(terminal);
-    child.kill();
+    complete({ state: sent ? 'unconfirmed' : 'rejected', detail: 'Antigravity CLI 未收到完整消息。' }, 0);
   });
   child.on('error', error => {
-    terminal = { state: sent ? 'unconfirmed' : 'rejected', detail: (error as NodeJS.ErrnoException).code === 'ENOENT'
-      ? '本机找不到 Antigravity CLI。' : '暂时无法启动 Antigravity CLI。' };
-    accept(terminal);
+    complete({ state: sent ? 'unconfirmed' : 'rejected', detail: (error as NodeJS.ErrnoException).code === 'ENOENT'
+      ? '本机找不到 Antigravity CLI。' : '暂时无法启动 Antigravity CLI。' }, 0);
   });
   lines.on('line', line => {
+    if (terminal) return;
     let event: any;
     try { event = JSON.parse(line); } catch { return; }
     if (event?.event === 'init' && !sent && !terminal) {
       clearTimeout(deadline);
       if (typeof event.conversation_id !== 'string' || !conversationPattern.test('antigravity-cli:' + event.conversation_id)
         || (id !== undefined && event.conversation_id !== id)) {
-        terminal = { state: 'rejected', detail: 'Antigravity 未确认目标会话，消息未发送。' };
-        accept(terminal);
-        child.kill();
+        complete({ state: 'rejected', detail: 'Antigravity 未确认目标会话，消息未发送。' }, 0);
         return;
       }
       conversationId = event.conversation_id;
@@ -136,23 +148,27 @@ export function startAntigravityMessage(id: string | undefined, cwd: string, tex
     if (event?.event !== 'result') return;
     const result = event.result;
     if (sent && result?.conversation_id === conversationId && result.status === 'SUCCESS') {
-      terminal = { state: 'completed', ...(id ? {} : { conversationId }) };
+      complete({ state: 'completed', ...(id ? {} : { conversationId }) });
     } else if (result?.conversation_id && result.conversation_id !== conversationId) {
-      terminal = { state: sent ? 'unconfirmed' : 'rejected', detail: 'Antigravity 返回了不同的会话 ID。' };
+      complete({ state: sent ? 'unconfirmed' : 'rejected', detail: 'Antigravity 返回了不同的会话 ID。' });
     } else {
-      terminal = { state: sent ? 'interrupted' : 'rejected', detail: explain(
+      complete({ state: sent ? 'interrupted' : 'rejected', detail: explain(
         typeof result?.error === 'string' ? result.error + ' ' + diagnostic : diagnostic,
         result?.status === 'WAITING' ? '这轮正在等待输入，请回到原客户端查看。' : 'Antigravity CLI 未完成本轮回复。',
-      ) };
+      ) });
     }
   });
   child.on('close', () => {
     clearTimeout(deadline);
+    clearTimeout(stopTimer);
+    clearTimeout(forceTimer);
     lines.close();
     const result = terminal ?? { state: sent ? 'unconfirmed' : 'rejected', detail: explain(diagnostic,
       sent ? 'Antigravity CLI 未返回本轮回执。' : 'Antigravity CLI 未能恢复原会话。') };
     accept(result);
     finish(result);
   });
-  return { started, done };
+  return { started, done, finishFromHistory(outcome: 'completed' | 'interrupted') {
+    if (sent && id) complete({ state: outcome }, 0);
+  } };
 }

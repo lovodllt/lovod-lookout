@@ -46,6 +46,15 @@ type RoundDetails = Pick<Activity, 'depth' | 'stats' | 'files' | 'tokens' | 'tur
 const rememberedRounds = new Map<string, { lastWriteAt: number | null; details: RoundDetails }>();
 let loggedFailure = '';
 
+function messageEvents(parsed: Activity): MessageEvents {
+  return {
+    inputs: parsed.messageEvidence ?? [],
+    turns: parsed.steps.flatMap(step => step.kind === 'turn' && step.turnId && step.id.endsWith(':end')
+      ? [{ turnId: step.turnId, outcome: step.state === 'done' ? 'completed' : 'interrupted' }]
+      : []),
+  };
+}
+
 function rememberRound(session: Session, activity: Activity) {
   const { depth, stats, files, tokens, turn, outcome, lastMessage } = activity;
   if (depth === 'session-only') return;
@@ -157,10 +166,7 @@ parentPort?.on('message', async ({ kind, config, serial, id, limit, maxBytes, be
         conversationClipped: parsed.conversationClipped === true && !page.previousCursor,
         asyncQuestions: before ? undefined : parsed.asyncQuestions,
         modelUsage: before ? undefined : parsed.modelUsage,
-        inputs: parsed.messageEvidence ?? [],
-        turns: parsed.steps.flatMap(step => step.kind === 'turn' && step.turnId && step.id.endsWith(':end')
-          ? [{ turnId: step.turnId, outcome: step.state === 'done' ? 'completed' : 'interrupted' }]
-          : []),
+        ...messageEvents(parsed),
       } satisfies MessageEvents & Pick<Activity, 'conversation' | 'conversationClipped' | 'asyncQuestions' | 'modelUsage'> & { previousCursor?: string });
       return;
     }
@@ -170,6 +176,7 @@ parentPort?.on('message', async ({ kind, config, serial, id, limit, maxBytes, be
       return;
     }
     const parsed = await logs.read(session);
+    if (kind === 'message-evidence') { send(200, messageEvents(parsed)); return; }
     rememberRound(session, parsed);
     const steps = timelineForStatus(resolveTaskStatus(session, parsed).status, parsed.steps);
     const result = limitTimeline(steps, maxBytes ?? DEFAULT_TIMELINE_BYTES);

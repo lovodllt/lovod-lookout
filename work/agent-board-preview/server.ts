@@ -8,7 +8,7 @@ import { createApiSettings, SettingsError } from './apiSettings.ts';
 import { asyncAnswerId, encodeAsyncAnswer, type AsyncPrompt } from './asyncQuestions.ts';
 import { answerCodexQuestion, codexControls, codexQueue, CodexControlError, switchCodexModel, switchCodexServiceTier } from './codexControls.ts';
 import { localCodexAvailable } from './codexRpc.ts';
-import { decodeImage, IMAGE_DATA_URL_LIMIT } from './conversationImages.ts';
+import { decodeImage, IMAGE_DATA_URL_LIMIT, markdownImagePaths } from './conversationImages.ts';
 import { CONVERSATION_PAGE_USERS } from './conversationHistory.ts';
 import { CONVERSATION_USER_LIMIT } from './activities.ts';
 import { createSessionMessages, SessionMessageError, type MessageEvents } from './sessionMessages.ts';
@@ -182,7 +182,7 @@ async function apiSettings(request: IncomingMessage, response: ServerResponse, o
 }
 
 async function collectedDetail(kind: 'timeline' | 'conversation' | 'chat-image' | 'questions' | 'message-evidence', id: string, options: {
-  limit?: number; maxBytes?: number; before?: string; message?: string; index?: number;
+  limit?: number; maxBytes?: number; before?: string; message?: string; index?: number; markdown?: boolean;
 }) {
   await initial;
   return new Promise<{status: number; body: unknown}>(done => {
@@ -291,10 +291,16 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
     }];
   }) : undefined;
   const imagePath = '/api/v2/tasks/' + encodeURIComponent(id) + '/chat-image';
-  const conversation = data?.conversation?.map(entry => ({
-    ...entry,
-    images: entry.images?.map((image, index) => image ? imagePath + '?' + new URLSearchParams({ message: entry.id, index: String(index) }) : null),
-  }));
+  const conversation = data?.conversation?.map(entry => {
+    const link = (index: number, source?: string) => imagePath + '?' + new URLSearchParams({
+      message: entry.id, index: String(index), ...(source ? { source } : {}),
+    });
+    const images = [
+      ...(entry.images ?? []).map((image, index) => image ? link(index) : null),
+      ...markdownImagePaths(entry.text).map((_, index) => link(index, 'markdown')),
+    ];
+    return { ...entry, images: images.length ? images : undefined };
+  });
   const canSteerQueued = queue && codex?.steerTurnId
     ? result.messages.filter(message => message.state === 'queued' && queue.some(item => item.id === message.queueId)).map(message => message.id)
     : undefined;
@@ -304,9 +310,10 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
 async function taskChatImage(response: ServerResponse, id: string, url: URL) {
   const message = url.searchParams.get('message');
   const index = url.searchParams.get('index');
+  const markdown = url.searchParams.get('source') === 'markdown';
   await initial;
-  if (!message || message.length > 512 || !/^\d$/.test(index ?? '') || !snapshot?.tasks.some(task => task.id === id)) { response.writeHead(404).end(); return; }
-  const detail = await collectedDetail('chat-image', id, { message, index: Number(index) });
+  if (!message || message.length > 512 || !/^\d{1,4}$/.test(index ?? '') || !snapshot?.tasks.some(task => task.id === id)) { response.writeHead(404).end(); return; }
+  const detail = await collectedDetail('chat-image', id, { message, index: Number(index), markdown });
   const image = detail.status === 200 && typeof detail.body === 'string' && decodeImage(detail.body);
   if (!image) { response.writeHead(404).end(); return; }
   response.writeHead(200, { 'Content-Type': image.type, 'Content-Length': image.body.length });

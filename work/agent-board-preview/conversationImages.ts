@@ -1,7 +1,56 @@
+import { realpath } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { extname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
+import { nodeIo } from '../agent-lookout/src/collector/files/readOnlyIo.ts';
+
 export const MAX_IMAGES = 3;
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 export const IMAGE_DATA_URL_LIMIT = Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 40;
 const imagePrefix = /^data:image\/(png|jpeg|gif|webp);base64,/i;
+const imageTypes = new Map([['.png', 'png'], ['.jpg', 'jpeg'], ['.jpeg', 'jpeg'], ['.gif', 'gif'], ['.webp', 'webp']]);
+
+export function markdownImagePaths(text: string) {
+  const paths: string[] = [];
+  // Skip code spans and fenced examples, which the chat renderer does not treat as image links.
+  const inline = /```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|(`+)[^\n]*?\1|!\[(?:\\.|[^\]\\\n])*\]\([ \t]*(?:<([^>\n]+)>|((?:\\[() ]|[^()\s])+))(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?[ \t]*\)/g;
+  for (const match of text.matchAll(inline)) {
+    const target = match[2] ?? match[3];
+    if (!target) continue;
+    let path = target.replace(/^sandbox:/i, '').replace(/\\([() ])/g, '$1');
+    try { path = decodeURIComponent(path); } catch { /* Preserve literal percent signs in filenames. */ }
+    if (!isAbsolute(path) || /^[\\/]{2}/.test(path) || /[\x00-\x1f]/.test(path) || !imageTypes.has(extname(path).toLowerCase())) continue;
+    if (!paths.includes(path)) paths.push(path);
+  }
+  return paths;
+}
+
+export async function readMarkdownImage(path: string, workspace: string | null) {
+  const type = imageTypes.get(extname(path).toLowerCase());
+  if (!type) return;
+  try {
+    const actual = await realpath(path);
+    const allowed = [tmpdir()];
+    if (process.platform !== 'win32') allowed.push('/mnt/data');
+    if (workspace && isAbsolute(workspace)) {
+      const home = await realpath(homedir()).catch(() => resolve(homedir()));
+      const folder = await realpath(workspace).catch(() => undefined);
+      if (folder && folder !== home && folder !== parse(folder).root) allowed.push(folder);
+    }
+    const roots = await Promise.all(allowed.map(root => realpath(root).catch(() => undefined)));
+    if (!roots.some(root => {
+      if (!root) return false;
+      const rel = relative(root, actual);
+      return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
+    })) return;
+    const file = await nodeIo.openRegular(actual);
+    try {
+      if (!file.info.size || file.info.size > MAX_IMAGE_BYTES) return;
+      const bytes = await file.read(0, file.info.size);
+      if (bytes.length !== file.info.size) return;
+      return `data:image/${type};base64,${Buffer.from(bytes).toString('base64')}`;
+    } finally { await file.close(); }
+  } catch { return; }
+}
 
 export function imageDataUrl(value: unknown) {
   return typeof value === 'string' && value.length <= IMAGE_DATA_URL_LIMIT && imagePrefix.test(value)

@@ -15,6 +15,7 @@ import type { Session } from '../agent-lookout/src/core/sessions/session.ts';
 import { rulesHeadline } from './activities.ts';
 import { settleCodexWriterLocks } from './codexWriterLocks.ts';
 import { CONVERSATION_PAGE_USERS, conversationPage } from './conversationHistory.ts';
+import { markdownImagePaths, readMarkdownImage } from './conversationImages.ts';
 import { createLogReader } from './logs.ts';
 import type { MessageEvents } from './sessionMessages.ts';
 import { resolveTaskStatus, timelineForStatus } from './sessionStatus.ts';
@@ -138,7 +139,7 @@ async function refresh() {
   } catch (error) { console.error('Collection failed:', error); if (!sessions.size) parentPort?.postMessage({ kind: 'unavailable' }); }
   setTimeout(refresh, 2200);
 }
-parentPort?.on('message', async ({ kind, config, serial, id, limit, maxBytes, before, message, index }) => {
+parentPort?.on('message', async ({ kind, config, serial, id, limit, maxBytes, before, message, index, markdown }) => {
   if (kind === 'configure') {
     summarizer.dispose();
     summarizer = createSummarizer(config);
@@ -151,6 +152,14 @@ parentPort?.on('message', async ({ kind, config, serial, id, limit, maxBytes, be
   try {
     if (kind === 'chat-image') {
       const latest = await logs.read(session, CONVERSATION_PAGE_USERS + 1);
+      if (markdown) {
+        const find = (activity: Activity) => activity.conversation?.find(entry => entry.id === message);
+        const entry = find(latest) ?? find(await logs.read(session, null));
+        const path = entry && markdownImagePaths(entry.text)[index];
+        const image = path && await readMarkdownImage(path, session.cwd);
+        send(image ? 200 : 404, image);
+        return;
+      }
       const found = latest.conversation?.find(entry => entry.id === message)?.images?.[index];
       const image = found ?? (await logs.read(session, null)).conversation?.find(entry => entry.id === message)?.images?.[index];
       send(image ? 200 : 404, image);

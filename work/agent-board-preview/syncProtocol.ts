@@ -15,12 +15,25 @@ export const TASK_STATUSES: TaskStatus[] = ['needs-you', 'working', 'failed', 'i
 const tools = new Set<ToolId>(['codex', 'claude', 'gemini', 'dsh']);
 const label = (value: unknown, length = 240) => typeof value === 'string' ? value.slice(0, length) : undefined;
 
-export type DeviceStatus = { id: string; name: string; local: boolean; online: boolean; reconnecting?: boolean; lastSeen?: number; quotas?: ToolQuotas; launchers?: ToolId[] };
+export type DeviceStatus = { id: string; name: string; local: boolean; online: boolean; reconnecting?: boolean; stale?: boolean; lastSeen?: number; quotas?: ToolQuotas; launchers?: ToolId[] };
 export type BoardRequest = { path: string; method: 'GET' | 'POST'; body?: string };
 export type BoardReply = { status: number; type: string; body: string };
 
 export class SyncError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
+}
+
+export function syncHeartbeat() {
+  let unanswered = 0;
+  return {
+    pong() { unanswered = 0; },
+    canPing() { return unanswered++ < 2; },
+  };
+}
+
+export function syncReconnectDelay(attempt: number, random = Math.random) {
+  const ceiling = Math.min(30_000, 3500 * 2 ** Math.min(attempt, 4));
+  return Math.round(ceiling * (0.8 + random() * 0.2));
 }
 
 export function boardOrigin(value = DEFAULT_BOARD_ORIGIN) {

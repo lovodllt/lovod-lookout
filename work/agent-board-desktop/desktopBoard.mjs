@@ -60,7 +60,7 @@ function combine(snapshot, connection, synced) {
     reconnecting: ((reconnecting && item.online) || (recent && item.reconnecting)) || undefined,
     quotas: online && item.online ? item.quotas : undefined,
     launchers: online && item.online ? item.launchers : undefined,
-  })), { ...device, online: true, reconnecting: undefined, quotas: snapshot.quotas, launchers: snapshot.launchers }];
+  })), { ...device, online: true, reconnecting: undefined, stale: undefined, quotas: snapshot.quotas, launchers: snapshot.launchers }];
   const quotas = Object.assign({}, ...devices.map(item => item.quotas));
   const tasks = [
     ...snapshot.tasks.map(task => ({ ...task, deviceId: device.id, deviceName: device.name, deviceOnline: true })),

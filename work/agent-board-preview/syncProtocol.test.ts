@@ -1,6 +1,22 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { canMigrateSyncUrl, compactSnapshot, requestTask, taskRoute } from './syncProtocol.ts';
+import { canMigrateSyncUrl, compactSnapshot, requestTask, syncHeartbeat, syncReconnectDelay, taskRoute } from './syncProtocol.ts';
+
+test('sync tolerates a missed pong and disconnects after two unanswered pings', () => {
+  const heartbeat = syncHeartbeat();
+  assert.equal(heartbeat.canPing(), true);
+  assert.equal(heartbeat.canPing(), true);
+  heartbeat.pong();
+  assert.equal(heartbeat.canPing(), true);
+  assert.equal(heartbeat.canPing(), true);
+  assert.equal(heartbeat.canPing(), false);
+});
+
+test('retries are spread out without exceeding the reconnect limit', () => {
+  assert.equal(syncReconnectDelay(0, () => 0), 2800);
+  assert.equal(syncReconnectDelay(1, () => 0.5), 6300);
+  assert.equal(syncReconnectDelay(12, () => 1), 30_000);
+});
 
 test('sync snapshot shares progress while deferring chat and local file context', () => {
   const result = compactSnapshot({

@@ -52,7 +52,7 @@ function Row({ task, selected, onSelect, onMenu, now }: {
       <div className="tr-meta">
         <span className="chip-soft">{task.surface}</span>
         {task.deviceName && <span className={`task-device${task.deviceOnline === false ? " off" : ""}`} title={task.deviceName}>
-          {task.deviceName}{task.deviceReconnecting ? " · 重连中" : task.deviceOnline === false ? " · 离线" : ""}
+          {task.deviceName}{task.deviceReconnecting ? " · 重连中" : task.deviceOnline === false ? " · 离线" : task.deviceDataStale ? " · 数据待刷新" : ""}
         </span>}
         {task.project && <span className="tr-proj" title={task.cwd}>{task.project}</span>}
         <PlanMini task={task} />

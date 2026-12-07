@@ -9,7 +9,7 @@ import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import WebSocket, { WebSocketServer } from 'ws';
 import {
-  boardOrigin, compactSnapshot, limitedBytes, requestTask, sessionLaunchRoute, taskRoute,
+  boardOrigin, compactSnapshot, limitedBytes, requestTask, sessionLaunchRoute, syncHeartbeat, taskRoute,
   SYNC_MAX_BODY, SYNC_MAX_FRAME, SYNC_ONLINE_MS, SYNC_POLL_MS, SYNC_SOCKET_PATH, TASK_STATUSES, SyncError,
   SYNC_DEVICE_REMOVED, SYNC_HEARTBEAT_MS, SYNC_PAIRING_REJECTED, SYNC_RECONNECTING_MS,
   SESSION_LAUNCH_BODY_LIMIT, SESSION_LAUNCH_HEADER,
@@ -49,10 +49,10 @@ type Registered = { id: string; name: string; secret: string };
 type Remote = {
   socket: WebSocket;
   pending: Map<string, { resolve: (reply: BoardReply) => void; reject: (error: Error) => void }>;
-  alive: boolean;
+  heartbeat: ReturnType<typeof syncHeartbeat>;
   receivedSnapshot: boolean;
 };
-type Seen = { snapshot: Snapshot; at: number };
+type Seen = { snapshot: Snapshot; at: number; lastSeen?: number };
 
 function readRegistry() {
   try {
@@ -85,18 +85,20 @@ function matches(left: string, right: string) {
 
 function online(id: string) {
   const seen = observed.get(id);
+  if (id === 'local') return !!seen && Date.now() - seen.at < SYNC_ONLINE_MS;
   const link = connections.get(id);
-  return !!seen && Date.now() - seen.at < SYNC_ONLINE_MS
-    && (id === 'local' || (!!link?.receivedSnapshot && link.socket.readyState === WebSocket.OPEN));
+  return !!seen && !!link?.receivedSnapshot && link.socket.readyState === WebSocket.OPEN;
 }
 
 function deviceList(): DeviceStatus[] {
   const now = Date.now();
   return [{ id: 'local', name: hostName }, ...registered.values()].map(({ id, name }) => {
-    const lastSeen = observed.get(id)?.at;
+    const seen = observed.get(id);
+    const lastSeen = seen?.lastSeen ?? seen?.at;
     const isOnline = online(id);
     const reconnecting = !isOnline && lastSeen !== undefined && now - lastSeen < SYNC_RECONNECTING_MS;
-    return { id, name, local: id === 'local', online: isOnline, lastSeen, reconnecting: reconnecting || undefined };
+    const stale = isOnline && !!seen && now - seen.at >= SYNC_ONLINE_MS;
+    return { id, name, local: id === 'local', online: isOnline, lastSeen, stale: stale || undefined, reconnecting: reconnecting || undefined };
   });
 }
 
@@ -151,6 +153,7 @@ function aggregate() {
     return snapshot.tasks.map(task => ({
       ...task, id: device.id + '|' + task.id, attachedTo: task.attachedTo ? device.id + '|' + task.attachedTo : undefined,
       deviceId: device.id, deviceName: device.name, deviceOnline: device.online, deviceReconnecting: device.reconnecting,
+      deviceDataStale: device.stale,
     }));
   });
   tasks.sort((left, right) => Number(right.deviceOnline) - Number(left.deviceOnline)
@@ -380,9 +383,14 @@ server.on('upgrade', (request, socket, head) => {
 
 websocket.on('connection', ws => {
   let device: Registered | undefined;
-  const link: Remote = { socket: ws, pending: new Map(), alive: true, receivedSnapshot: false };
+  const link: Remote = { socket: ws, pending: new Map(), heartbeat: syncHeartbeat(), receivedSnapshot: false };
   const expiry = setTimeout(() => ws.close(1008, 'Pairing required'), 3500);
-  ws.on('pong', () => { link.alive = true; });
+  ws.on('pong', () => {
+    link.heartbeat.pong();
+    if (!device || !link.receivedSnapshot || connections.get(device.id) !== link) return;
+    const seen = observed.get(device.id);
+    if (seen) seen.lastSeen = Date.now();
+  });
   ws.on('error', () => ws.terminate());
   ws.on('message', raw => {
     try {
@@ -433,7 +441,8 @@ websocket.on('connection', ws => {
 
 setInterval(() => {
   for (const link of connections.values()) {
-    if (link.alive) { link.alive = false; link.socket.ping(); }
+    if (link.socket.readyState !== WebSocket.OPEN) continue;
+    if (link.heartbeat.canPing()) link.socket.ping();
     else link.socket.terminate();
   }
 }, SYNC_HEARTBEAT_MS).unref();

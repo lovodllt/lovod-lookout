@@ -52,7 +52,7 @@ export function SyncDevices({ devices, now, onClose }: { devices: SyncDevice[]; 
       <ul className="sync-devices">
         {devices.map(device => <li key={device.id}>
           <span className={`sync-led${device.online ? " on" : ""}`} aria-hidden="true" />
-          <div><strong>{device.name}</strong><small>{device.online ? "在线" : device.reconnecting ? "重连中" : "离线"}{device.local ? " · 同步主机" : ""}{!device.online && device.lastSeen ? ` · 最后同步 ${ago(device.lastSeen, now)}` : ""}</small></div>
+          <div><strong>{device.name}</strong><small>{device.online ? (device.stale ? "在线 · 数据待刷新" : "在线") : device.reconnecting ? "重连中" : "离线"}{device.local ? " · 同步主机" : ""}{!device.online && device.lastSeen ? ` · 最后在线 ${ago(device.lastSeen, now)}` : ""}</small></div>
           {!device.local && <button className="sync-unpair" type="button" disabled={busy} onClick={() => void run(() => removeSyncDevice(device.id))}>解除配对</button>}
         </li>)}
       </ul>

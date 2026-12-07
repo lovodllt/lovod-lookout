@@ -7,7 +7,7 @@ import { connect } from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import {
-  boardOrigin, canMigrateSyncUrl, compactSnapshot, DEFAULT_BOARD_ORIGIN, requestTask,
+  boardOrigin, canMigrateSyncUrl, compactSnapshot, DEFAULT_BOARD_ORIGIN, requestTask, syncHeartbeat, syncReconnectDelay,
   SYNC_DEVICE_REMOVED, SYNC_HEARTBEAT_MS, SYNC_PAIRING_REJECTED, SYNC_RECONNECTING_MS,
   SYNC_MAX_FRAME, SYNC_POLL_MS, SYNC_SOCKET_PATH, SyncError, type BoardReply, type BoardRequest,
 } from './syncProtocol.ts';
@@ -105,7 +105,7 @@ function connectHub() {
   let errorCode: string | undefined;
   let snapshotTimer: ReturnType<typeof setTimeout> | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
-  let alive = true;
+  const liveness = syncHeartbeat();
   const welcomeDeadline = setTimeout(() => ws.terminate(), 18_000);
 
   async function report() {
@@ -121,7 +121,7 @@ function connectHub() {
   }
 
   ws.on('error', error => { errorCode = (error as NodeJS.ErrnoException).code; });
-  ws.on('pong', () => { alive = true; });
+  ws.on('pong', liveness.pong);
   ws.on('open', () => {
     ws.send(JSON.stringify({ type: 'hello', id: saved?.id, secret: saved?.secret, code: saved ? undefined : pairCode, name: label }));
   });
@@ -141,9 +141,8 @@ function connectHub() {
         clearTimeout(welcomeDeadline);
         heartbeat = setInterval(() => {
           if (ws.readyState !== WebSocket.OPEN) return;
-          if (!alive) { ws.terminate(); return; }
-          alive = false;
-          ws.ping();
+          if (liveness.canPing()) ws.ping();
+          else ws.terminate();
         }, SYNC_HEARTBEAT_MS);
         console.log('已连接 lovod-lookout 同步看板', url.origin);
         void report();
@@ -169,9 +168,9 @@ function connectHub() {
     }
     if (code === 4009) { console.error('这台电脑的另一个连接已接手。'); close(0); return; }
     if (connectedAt !== undefined && Date.now() - connectedAt >= SYNC_RECONNECTING_MS) reconnectAttempts = 0;
-    const delay = Math.min(30_000, 3500 * 2 ** Math.min(reconnectAttempts++, 4));
+    const delay = syncReconnectDelay(reconnectAttempts++);
     const protocolError = code === 1008 && ['Pairing required', 'Invalid device message', 'Invalid hub response'].includes(reason);
-    console.error('同步连接中断，正在重连。', `WebSocket ${code}`, protocolError ? reason : errorCode ?? '', `${delay / 1000}s`);
+    console.error('同步连接中断，正在重连。', `WebSocket ${code}`, protocolError ? reason : errorCode ?? '', `${(delay / 1000).toFixed(1)}s`);
     reconnect = setTimeout(connectHub, delay);
   });
 }

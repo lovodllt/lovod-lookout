@@ -51,6 +51,7 @@ export type Task = {
   deviceName?: string;
   deviceOnline?: boolean;
   deviceReconnecting?: boolean;
+  deviceDataStale?: boolean;
   status: TaskStatus;
   statusSince?: number;
   statusBasis?: string;
@@ -91,7 +92,7 @@ export type Snapshot = {
   quotas?: ToolQuotas;
   launchers?: ToolId[];
 };
-export type SyncDevice = { id: string; name: string; local: boolean; online: boolean; reconnecting?: boolean; lastSeen?: number; quotas?: ToolQuotas; launchers?: ToolId[] };
+export type SyncDevice = { id: string; name: string; local: boolean; online: boolean; reconnecting?: boolean; stale?: boolean; lastSeen?: number; quotas?: ToolQuotas; launchers?: ToolId[] };
 export type SessionLaunchOptions = { models: SessionModel[]; cwd: string };
 export type SessionLaunchReceipt = { id: string; state: "starting" | "started" | "rejected" | "unconfirmed"; taskId?: string; detail?: string };
 

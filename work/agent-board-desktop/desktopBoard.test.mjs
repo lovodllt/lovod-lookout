@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { test } from 'node:test';
 import { openDesktopBoard } from './desktopBoard.mjs';
+import { readSyncSnapshot, snapshotTimesHeader } from './snapshotFetch.mjs';
 
 test('desktop serves its bundled UI while the existing local hub keeps handling APIs', async t => {
   const frontend = await mkdtemp(join(tmpdir(), 'lookout-desktop-'));
@@ -15,8 +16,12 @@ test('desktop serves its bundled UI while the existing local hub keeps handling 
   await writeFile(join(frontend, 'assets', 'index-smoke.js'), 'console.log(1);');
   t.after(() => rm(frontend, { recursive: true, force: true }));
   const hub = 'http://127.0.0.1:4781';
-  const board = await openDesktopBoard('http://127.0.0.1:4780', () => undefined,
-    async (url, options) => Response.json({ url, origin: options.headers.Origin }), { hub, frontend });
+  const board = await openDesktopBoard('http://127.0.0.1:4780', () => undefined, async (url, options) => {
+    if (url === hub + '/api/v2/snapshot' && options.headers['If-None-Match'] === 'W/"cached"') {
+      return new Response(null, { status: 304, headers: { ETag: 'W/"cached"', [snapshotTimesHeader]: '[20,19]' } });
+    }
+    return Response.json({ url, origin: options.headers.Origin });
+  }, { hub, frontend });
   t.after(board.close);
   assert.equal(await (await fetch(board.origin + '/')).text(), 'new desktop page');
   const asset = await fetch(board.origin + '/assets/index-smoke.js');
@@ -26,6 +31,21 @@ test('desktop serves its bundled UI while the existing local hub keeps handling 
   assert.deepEqual(await (await fetch(board.origin + path)).json(), { url: hub + path });
   const post = await fetch(board.origin + path, { method: 'POST', headers: { Origin: board.origin }, body: '{}' });
   assert.deepEqual(await post.json(), { url: hub + path, origin: hub });
+  const cache = { snapshot: { generatedAt: 10, devices: [{ id: 'pc', lastSeen: 9 }], tasks: [{ id: 'task' }] }, etag: 'W/"cached"' };
+  const result = await readSyncSnapshot(headers => fetch(board.origin + '/api/v2/snapshot', { headers }), cache);
+  assert.deepEqual(result.snapshot, { generatedAt: 20, devices: [{ id: 'pc', lastSeen: 19 }], tasks: cache.snapshot.tasks });
+  assert.equal(result.snapshot.tasks, cache.snapshot.tasks);
+});
+
+test('a conditional snapshot with missing timing data is retried without a validator', async () => {
+  const received = [];
+  const snapshot = { generatedAt: 42, devices: [{ id: 'pc', lastSeen: 40 }], tasks: [] };
+  const result = await readSyncSnapshot(async headers => {
+    received.push(headers['If-None-Match']);
+    return headers['If-None-Match'] ? new Response(null, { status: 304 }) : Response.json(snapshot);
+  }, { snapshot: { ...snapshot, generatedAt: 1 }, etag: 'W/"stale"' });
+  assert.deepEqual(received, ['W/"stale"', undefined]);
+  assert.deepEqual(result, { snapshot, etag: undefined });
 });
 
 test('desktop shows local tasks while connecting and combines them with each remote computer once', async t => {

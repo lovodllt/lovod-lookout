@@ -5,6 +5,7 @@ import { hostname } from 'node:os';
 import { extname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { readSyncSnapshot, snapshotTimesHeader } from './snapshotFetch.mjs';
 
 function json(response, status, body) {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -92,15 +93,14 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
       current.pending = (async () => {
         const deadline = requestDeadline(10_000);
         try {
-          const result = await request(current.origin + '/api/v2/snapshot', {
-            redirect: 'error', signal: deadline.signal,
-          });
-          if (!result.ok) throw new Error('Hub is unavailable');
-          const snapshot = await result.json();
+          const { snapshot, etag } = await readSyncSnapshot(headers => request(current.origin + '/api/v2/snapshot', {
+            headers, redirect: 'error', signal: deadline.signal,
+          }), current.snapshot && current);
           if (!Array.isArray(snapshot.devices) || !Array.isArray(snapshot.tasks) || !Array.isArray(snapshot.tools)) {
             throw new Error('Hub response is incomplete');
           }
           current.snapshot = snapshot;
+          current.etag = etag;
           current.lastSeen = Date.now();
           current.status = 'online';
         } catch {
@@ -169,6 +169,8 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
           if (typeof incoming.headers[name] === 'string') headers[name] = incoming.headers[name];
         }
       }
+      const snapshot = incoming.method === 'GET' && url.pathname === '/api/v2/snapshot';
+      if (snapshot && typeof incoming.headers['if-none-match'] === 'string') headers['If-None-Match'] = incoming.headers['if-none-match'];
       deadline = requestDeadline(requestTimeout, client.signal);
       const forwardedPath = localLaunch ? '/api/v2/session-launch/local/' + launchTarget[2] : url.pathname;
       const result = await request(destination + forwardedPath + url.search, {
@@ -180,6 +182,10 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
         } : {}),
       });
       for (const name of ['content-type', 'content-disposition']) {
+        const value = result.headers.get(name);
+        if (value) response.setHeader(name, value);
+      }
+      if (snapshot) for (const name of ['etag', snapshotTimesHeader]) {
         const value = result.headers.get(name);
         if (value) response.setHeader(name, value);
       }

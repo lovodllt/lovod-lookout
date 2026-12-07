@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { demoSnapshot, demoTimeline } from "./mock";
 import { ANDROID, boardFetch } from "./boardTransport";
+import { readSyncSnapshot, type SyncSnapshotCache } from "../../agent-board-desktop/snapshotFetch.mjs";
 import type { CodexQuestionAnswer, ConversationEntry, MessageAction, SessionLaunchOptions, SessionLaunchReceipt, SessionMessage, SessionMessages, Snapshot, SyncDevice, Timeline, ToolId } from "./types";
 
 export const DEMO = !ANDROID && new URLSearchParams(location.search).has("demo");
@@ -105,8 +106,16 @@ function usePoll<T>(key: string | null, load: (signal: AbortSignal) => Promise<T
 }
 
 export function useSnapshot(): Live<Snapshot> {
-  return usePoll("snapshot", (signal) =>
-    DEMO ? Promise.resolve(demoSnapshot()) : getJson<Snapshot>("/api/v2/snapshot", signal), POLL_MS, ANDROID);
+  const cache = useRef<SyncSnapshotCache<Snapshot>>(undefined);
+  return usePoll("snapshot", async signal => {
+    if (DEMO) return demoSnapshot();
+    const result = await readSyncSnapshot<Snapshot>(headers => boardFetch("/api/v2/snapshot", {
+      headers, signal, cache: "no-store",
+    }), cache.current);
+    signal.throwIfAborted();
+    cache.current = result;
+    return result.snapshot;
+  }, POLL_MS, ANDROID);
 }
 
 export function useTimeline(id: string | null, maxBytes: number): Live<Timeline> {

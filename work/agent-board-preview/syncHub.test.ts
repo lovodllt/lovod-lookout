@@ -19,7 +19,8 @@ async function listen(server: ReturnType<typeof createServer>) {
 }
 
 test('the read-only listener exposes task data and blocks controls, pairing and WebSockets', { timeout: 15_000 }, async () => {
-  const task = { id: 'codex:test', tool: 'codex', title: 'Test task', status: 'working', updatedAt: Date.now() };
+  const task = { id: 'codex:test', tool: 'codex', title: 'Test task', status: 'working', updatedAt: Date.now(),
+    headline: 'Fixture progress '.repeat(14), stage: { task: 'Fixture task '.repeat(18), progress: 'Fixture details '.repeat(26) } };
   const localQuota = { updatedAt: Date.now(), weekly: { remainingPct: 70 } };
   const remoteQuota = { updatedAt: Date.now(), fiveHour: { remainingPct: 25 } };
   const conversation = [{ role: 'user', text: 'Test message' }];
@@ -150,6 +151,29 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
       codex: remoteQuota, gemini: remoteQuota,
     });
     assert.deepEqual(synced?.devices.find((device: { id: string }) => device.id === registeredId)?.launchers, ['codex']);
+    const compressed = await request(hub, '/api/v2/snapshot', { headers: { 'Accept-Encoding': 'gzip' } });
+    assert.equal(compressed.headers.get('content-encoding'), 'gzip');
+    assert.equal(compressed.headers.get('vary'), 'Accept-Encoding');
+    assert.equal(compressed.headers.get('cache-control'), 'no-store');
+    const revision = compressed.headers.get('etag');
+    assert.ok(revision);
+    const before = await compressed.json();
+    const plain = await request(hub, '/api/v2/snapshot', { headers: { 'Accept-Encoding': 'gzip;q=0, *;q=1' } });
+    assert.equal(plain.headers.get('content-encoding'), null);
+    assert.ok(Number(compressed.headers.get('content-length')) < Number(plain.headers.get('content-length')));
+    await plain.text();
+    await delay(10);
+    const same = await request(hub, '/api/v2/snapshot', { headers: { 'If-None-Match': revision } });
+    assert.equal(same.status, 304);
+    assert.equal(await same.text(), '');
+    const times = JSON.parse(same.headers.get('x-lookout-snapshot-times')!);
+    assert.ok(times[0] > before.generatedAt);
+    assert.equal(times.length, before.devices.length + 1);
+    const publicSnapshot = await request(view, '/api/v2/snapshot', { headers: { 'If-None-Match': revision } });
+    assert.equal(publicSnapshot.status, 200);
+    assert.equal((await publicSnapshot.json()).readOnly, true);
+    const denied = await requestWithHost('/api/v2/snapshot', { Host: 'lookout-legacy.example.test:8443', 'If-None-Match': revision });
+    assert.equal(denied.status, 403);
     const launchPath = '/api/v2/session-launch/' + registeredId + '/codex';
     const launchModels = await request(hub, launchPath);
     assert.equal(launchModels.status, 200);
@@ -188,6 +212,10 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
     assert.ok(device.lastSeen);
     assert.equal(cached.deviceReconnecting, true);
     assert.equal(cached.deviceOnline, false);
+    const stateChanged = await request(hub, '/api/v2/snapshot', { headers: { 'If-None-Match': revision } });
+    assert.equal(stateChanged.status, 200);
+    assert.notEqual(stateChanged.headers.get('etag'), revision);
+    await stateChanged.text();
     assert.equal((await request(hub, '/api/v2/tasks/' + encodeURIComponent(remoteId) + '/timeline')).status, 503);
 
     remote.send(JSON.stringify({ type: 'snapshot', snapshot: { tasks: [task], tools: [], summarizer: { mode: 'rules' } } }));

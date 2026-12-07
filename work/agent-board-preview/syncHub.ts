@@ -7,6 +7,8 @@ import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
 import WebSocket, { WebSocketServer } from 'ws';
 import {
   boardOrigin, compactSnapshot, limitedBytes, requestTask, sessionLaunchRoute, syncHeartbeat, taskRoute,
@@ -19,6 +21,7 @@ import { limitTimeline, parseTimelineBytes } from './timelineBudget.ts';
 import { compactQuotas } from './quotaSnapshot.ts';
 import type { SessionModelDetails, Snapshot, Step, ToolQuotas } from './types.ts';
 
+const gzipSnapshot = promisify(gzip);
 const origin = boardOrigin(process.env.BOARD_SYNC_BOARD);
 const port = Number(process.env.BOARD_SYNC_PORT ?? 4781);
 if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('BOARD_SYNC_PORT 无效。');
@@ -170,6 +173,43 @@ function aggregate() {
   };
 }
 
+async function serveSnapshot(request: IncomingMessage, response: ServerResponse, readOnly: boolean) {
+  const aggregateData = aggregate();
+  const snapshot = readOnly ? { ...aggregateData, readOnly: true } : aggregateData;
+  response.setHeader('Vary', 'Accept-Encoding');
+  const times = JSON.stringify([snapshot.generatedAt, ...snapshot.devices.map(device => device.lastSeen ?? null)]);
+  if (times.length <= 4096) {
+    // Keep changing clock readings out of the revision, but return them even when the data is unchanged.
+    const content = { ...snapshot, generatedAt: undefined,
+      devices: snapshot.devices.map(({ lastSeen: _lastSeen, ...device }) => device) };
+    const tag = '"' + createHash('sha256').update(JSON.stringify(content)).digest('base64url') + '"';
+    response.setHeader('ETag', 'W/' + tag);
+    if (request.headers['if-none-match']?.split(',').some(value => {
+      const match = value.trim();
+      return match === '*' || match.replace(/^W\//, '') === tag;
+    })) {
+      response.writeHead(304, { 'X-Lookout-Snapshot-Times': times });
+      response.end();
+      return;
+    }
+  }
+  let body = Buffer.from(JSON.stringify(snapshot));
+  const encoding = new Map((request.headers['accept-encoding'] ?? '').toLowerCase().split(',').map(value => {
+    const [coding, ...params] = value.trim().split(';');
+    const quality = params.find(param => /^\s*q\s*=/.test(param));
+    return [coding.trim(), quality === undefined ? 1 : Number(quality.split('=')[1])] as const;
+  }));
+  if (body.length >= 1024 && (encoding.get('gzip') ?? encoding.get('*') ?? 0) > 0) {
+    const compressed = await gzipSnapshot(body, { level: 5 });
+    if (compressed.length < body.length) {
+      body = compressed;
+      response.setHeader('Content-Encoding', 'gzip');
+    }
+  }
+  response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': body.length });
+  response.end(body);
+}
+
 function splitId(id: string) {
   const separator = id.indexOf('|');
   if (separator < 0) return { device: 'local', native: id };
@@ -316,8 +356,7 @@ async function serve(request: IncomingMessage, response: ServerResponse, viewHos
     if (url.pathname.startsWith('/api/') && request.headers['sec-fetch-site'] === 'cross-site') throw new SyncError(403, '请在同步看板内操作。');
     if (readOnly && request.method !== 'GET') throw new SyncError(405, '当前入口仅支持查看。');
     if (url.pathname === '/api/v2/snapshot' && request.method === 'GET') {
-      const data = aggregate();
-      json(response, 200, readOnly ? { ...data, readOnly: true } : data); return;
+      await serveSnapshot(request, response, readOnly); return;
     }
     if (readOnly) {
       if (await forwardTask(request, response, url, incoming, true)) return;

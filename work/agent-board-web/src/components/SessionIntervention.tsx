@@ -121,8 +121,8 @@ function mergeConversation(earlier: ConversationEntry[], latest: ConversationEnt
   return [...new Map([...earlier, ...latest].map(entry => [entry.id, entry])).values()];
 }
 
-export function SessionIntervention({ task, connected, messageLimit, voiceInput, openInitially = false }: {
-  task: Task; connected: boolean; messageLimit: UserMessageLimit; voiceInput?: DictationStatus; openInitially?: boolean;
+export function SessionIntervention({ task, connected, readOnly, messageLimit, voiceInput, openInitially = false }: {
+  task: Task; connected: boolean; readOnly: boolean; messageLimit: UserMessageLimit; voiceInput?: DictationStatus; openInitially?: boolean;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const log = useRef<HTMLOListElement>(null);
@@ -161,7 +161,8 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
   const pending = useRef<OutgoingRequest>(undefined);
   const sending = useRef(false);
   const antigravityCli = task.tool === "gemini" && task.surface === "Antigravity CLI";
-  const canConnect = connected && (antigravityCli || (task.tool === "codex" && ["CLI", "桌面端"].includes(task.surface)));
+  const canDraft = !readOnly && (antigravityCli || (task.tool === "codex" && ["CLI", "桌面端"].includes(task.surface)));
+  const canConnect = connected && canDraft;
   const pageLimit = messageLimit === "all" ? CONVERSATION_PAGE_USERS : Math.min(CONVERSATION_PAGE_USERS, messageLimit);
   const history = useSessionMessages(open ? task.id : null, pageLimit, task.status === "working" || task.status === "needs-you");
   const messages = history.data?.messages ?? [];
@@ -212,7 +213,6 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
     || (asyncPrompts === undefined && !answered.has(task.questionKey ?? "") && (task.waiting?.reason === "question" || !!task.questionKey));
   const replyFirst = task.tool === "codex" && waitingForQuestion;
   const mode = canConnect && !history.error ? history.data?.mode : undefined;
-  const canDraft = canConnect && Boolean(history.data?.canDraft || history.data?.mode);
   const steerTurnId = canConnect && !history.error && !waitingForQuestion ? controls?.steerTurnId : undefined;
   const primaryAction = replyFirst ? undefined : pending.current?.mode ?? mode ?? (steerTurnId ? "steer" : undefined);
   const chosenModel = model || reported?.model || "";
@@ -247,7 +247,7 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
   const submitLabel = readingFiles ? "读取附件中" : busy ? "发送中" : foundPending ? "已找到发送记录" : pending.current ? "重试发送"
     : primaryAction === "steer" ? "引导本轮" : "发送";
   const composerIssue = (error && !foundPending ? error : undefined)
-    ?? (history.error ? "连接暂时中断，正在重连。" : undefined)
+    ?? (!connected || history.error ? "同步暂时中断，仍可写草稿，连接恢复后可发送。" : undefined)
     ?? (replyFirst && !prompt ? "请在原 Codex 会话中回复当前问题。" : undefined)
     ?? (textTooLong ? "指令和文本附件合计最多 8000 个字符。" : undefined)
     ?? (imagesUnavailable ? "当前无法发送图片，请移除附件或重连 Codex 服务。" : undefined)
@@ -255,7 +255,7 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
     ?? (!mode && !steerTurnId && canDraft ? history.data?.reason : undefined);
   const composerPlaceholder = mode || steerTurnId ? "给当前会话发消息…" : canDraft ? "先写草稿…" : history.data?.reason ?? "正在读取会话…";
   const localDictation = voiceInput?.provider === "local";
-  const canSend = !history.error && !(localDictation && (recordingVoice || startingDictation))
+  const canSend = canConnect && !history.error && !(localDictation && (recordingVoice || startingDictation))
     && (!!outgoingText || outgoingImages.length > 0 || outgoingFiles.length > 0)
     && !textTooLong && !busy && !changingModel && !readingFiles && !foundPending && !imagesUnavailable && !filesUnavailable;
   const canSubmit = canSend && !!primaryAction && ((!pendingModel && !pendingEffort) || !!controls?.canChangeModel || primaryAction === "steer");
@@ -601,7 +601,7 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
         <div className="chat-footer">
         {prompt && <SessionQuestion taskId={task.id} prompt={prompt} key={prompt.id} connected={canConnect && !history.error}
           onAnswered={id => setAnswered(current => new Set(current).add(id))} />}
-        {canConnect ? (
+        {canDraft ? (
           <form onSubmit={submit} className="chat-composer" onDragOver={event => {
             if (event.dataTransfer.types.includes("Files")) event.preventDefault();
           }} onDrop={event => {
@@ -623,7 +623,7 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
                 </li>)}
               </ul>}
               <textarea ref={textarea} aria-label="给当前会话的指令" placeholder={composerPlaceholder} rows={1} maxLength={MAX_DRAFT_LENGTH}
-                disabled={!canDraft} readOnly={busy} value={draft} onChange={event => updateDraft(event.target.value)}
+                readOnly={busy} value={draft} onChange={event => updateDraft(event.target.value)}
                 onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
                 onPaste={event => {
                   const files = Array.from(event.clipboardData.files);

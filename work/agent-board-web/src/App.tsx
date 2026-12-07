@@ -383,7 +383,8 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
               voiceInput={voiceInput}
               openChat={openedLaunch === selected.id}
               parentTask={parentTask} relatedTasks={selectedBranch?.children.map(branch => branch.task) ?? []} onSelectRelated={selectTask}
-              connected={!snap.error && !DEMO && selected.deviceOnline !== false} /> : <div className="empty">选择左侧任务查看详情</div>}
+              readOnly={readOnly || DEMO}
+              connected={!snap.error && (!syncStatus || syncStatus === "online") && selected.deviceOnline !== false} /> : <div className="empty">选择左侧任务查看详情</div>}
           </section>
         </main>
       )}

@@ -10,6 +10,10 @@ const statusBasis: Record<TaskStatus, string> = {
   unknown: '能够读取历史记录，会话是否仍打开尚未确认。',
 };
 
+export function isTurnEnd(step: Step) {
+  return step.kind === 'turn' && step.id.endsWith(':end');
+}
+
 export function resolveTaskStatus(session: Session, activity?: Activity) {
   const original = session.status;
   let status = original;
@@ -17,16 +21,16 @@ export function resolveTaskStatus(session: Session, activity?: Activity) {
   const open = session.alive !== false && !session.stale
     && (original === 'working' || (original === 'idle' && session.alive === true));
   if (open && activity?.waiting && !activity.outcome) status = 'needs-you';
-  const endedAt = activity?.turn?.endedAt;
-  const quietCodexTurn = original === 'unknown' && session.source === 'codex' && session.alive !== false
+  const endedAt = activity?.turn?.endedAt ?? activity?.steps.find(isTurnEnd)?.at;
+  const quietTurn = original === 'unknown' && session.alive !== false
     && endedAt !== undefined && (activity?.outcome === 'done' || activity?.outcome === 'aborted');
-  if (quietCodexTurn) status = 'idle';
+  if (quietTurn) status = 'idle';
   if (activity?.outcome === 'failed' && status !== 'needs-you' && status !== 'working') status = 'failed';
 
   const at = status === original ? (session.statusSince ?? undefined)
     : status === 'needs-you' ? activity?.steps.find(step => step.kind === 'approval' && step.state === 'running')?.at
       : endedAt;
-  const basis = quietCodexTurn ? '日志确认最近一轮已结束，当前没有确认在运行的回合。'
+  const basis = quietTurn ? '日志确认最近一轮已结束，当前没有确认在运行的回合。'
     : status === 'unknown' && activity?.outcome === 'done'
     ? '最近一轮已完成，会话是否仍打开尚未确认。'
     : status === 'unknown' && activity?.outcome === 'aborted'

@@ -18,7 +18,7 @@ import { CONVERSATION_PAGE_USERS, conversationPage } from './conversationHistory
 import { markdownImagePaths, readMarkdownImage } from './conversationImages.ts';
 import { createLogReader } from './logs.ts';
 import type { MessageEvents } from './sessionMessages.ts';
-import { resolveTaskStatus, timelineForStatus } from './sessionStatus.ts';
+import { isTurnEnd, resolveTaskStatus, timelineForStatus } from './sessionStatus.ts';
 import { detailSessionIds, HISTORY_AVAILABLE_MS, sessionShowsToolInUse, sessionUpdatedAt, visibleSession } from './sessionVisibility.ts';
 import { createSummarizer, readSummarizerConfig } from './summarizer.ts';
 import { rulesStage } from './taskStage.ts';
@@ -43,26 +43,27 @@ const surface: Record<string, string> = { desktop: '桌面端', terminal: 'CLI',
 const generatedWorkspaces = resolve(homedir(), 'Documents/Codex');
 const statuses: TaskStatus[] = ['needs-you', 'working', 'failed', 'idle', 'unknown', 'finished'];
 let sessions = new Map<string, Session>();
-type RoundDetails = Pick<Activity, 'depth' | 'stats' | 'files' | 'tokens' | 'turn' | 'outcome' | 'lastMessage'>;
+type RoundDetails = Pick<Activity, 'depth' | 'stats' | 'files' | 'tokens' | 'turn' | 'outcome' | 'lastMessage' | 'steps'>;
 const rememberedRounds = new Map<string, { lastWriteAt: number | null; details: RoundDetails }>();
 let loggedFailure = '';
 
 function messageEvents(parsed: Activity): MessageEvents {
   return {
     inputs: parsed.messageEvidence ?? [],
-    turns: parsed.steps.flatMap(step => step.kind === 'turn' && step.turnId && step.id.endsWith(':end')
+    turns: parsed.steps.flatMap(step => step.turnId && isTurnEnd(step)
       ? [{ turnId: step.turnId, outcome: step.state === 'done' ? 'completed' : 'interrupted' }]
       : []),
   };
 }
 
 function rememberRound(session: Session, activity: Activity) {
-  const { depth, stats, files, tokens, turn, outcome, lastMessage } = activity;
+  const { depth, stats, files, tokens, turn, outcome, lastMessage, steps } = activity;
   if (depth === 'session-only') return;
   const lastWriteAt = session.lastWriteAt ?? session.startedAt;
   const previous = rememberedRounds.get(session.id);
   if (!previous || (lastWriteAt ?? 0) >= (previous.lastWriteAt ?? 0)) {
-    rememberedRounds.set(session.id, { lastWriteAt, details: { depth, stats, files, tokens, turn, outcome, lastMessage } });
+    const end = outcome && steps.find(isTurnEnd);
+    rememberedRounds.set(session.id, { lastWriteAt, details: { depth, stats, files, tokens, turn, outcome, lastMessage, steps: end ? [end] : [] } });
   }
 }
 
@@ -71,8 +72,8 @@ function asTask(session: BoardSession, parsed?: Activity): Task {
   const details = parsed && parsed.depth !== 'session-only' ? parsed
     : remembered && remembered.lastWriteAt === (session.lastWriteAt ?? session.startedAt) ? remembered.details : undefined;
   const headlineActivity = details && (!parsed || parsed.depth === 'session-only')
-    ? { ...details, steps: [], truncated: false } : parsed;
-  const { status, statusSince, statusBasis } = resolveTaskStatus(session, parsed);
+    ? { ...details, truncated: false } : parsed;
+  const { status, statusSince, statusBasis } = resolveTaskStatus(session, headlineActivity);
   const waitingReason = session.waitingReason === 'permission' || session.waitingReason === 'question' ? session.waitingReason : 'other';
   let waiting: Waiting | undefined;
   if (status === 'needs-you') {

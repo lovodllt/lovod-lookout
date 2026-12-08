@@ -5,7 +5,7 @@ export const STATUS_LABEL: Record<TaskStatus, string> = {
   working: "工作中",
   failed: "失败",
   idle: "空闲",
-  unknown: "未知",
+  unknown: "历史记录",
   finished: "已关闭",
 };
 

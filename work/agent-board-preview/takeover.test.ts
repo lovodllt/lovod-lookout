@@ -30,6 +30,17 @@ test('a confirmed Codex turn end makes an unclassified session idle', () => {
   assert.equal(resolveTaskStatus(observation('unknown', false), terminal).status, 'unknown');
   assert.equal(resolveTaskStatus(observation('working', true), terminal).status, 'working');
 });
+test('an Antigravity history tail can prove a turn ended without its opening event', () => {
+  const at = '2026-12-09T02:00:00.000Z';
+  const terminal = parseAntigravity(JSON.stringify({
+    type: 'PLANNER_RESPONSE', status: 'DONE', step_index: 32, created_at: at, content: 'Last reply',
+  }), true);
+  const historical = { ...observation('unknown'), source: 'antigravity-app' as const, stale: true };
+  assert.equal(terminal.turn, undefined);
+  assert.equal(resolveTaskStatus(historical, terminal).status, 'idle');
+  assert.equal(resolveTaskStatus(historical, terminal).statusSince, Date.parse(at));
+  assert.equal(resolveTaskStatus({ ...historical, status: 'finished', alive: false }, terminal).status, 'finished');
+});
 test('historical open calls are not presented as running or as approvals on a closed session', () => {
   const approval = { ...step, kind: 'approval' as const };
   const waiting = { ...activity(), waiting: { reason: 'permission' as const }, steps: [approval] };

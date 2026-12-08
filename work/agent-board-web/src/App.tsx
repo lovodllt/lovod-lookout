@@ -23,7 +23,7 @@ const STATUS_FILTERS: { id: StatusFilter; label: string; match: (s: TaskStatus, 
   { id: "live", label: "未关闭", match: (s) => s !== "finished" },
   { id: "attention", label: "需关注", match: (s, unreadFailure) => s === "needs-you" || unreadFailure },
   { id: "working", label: "工作中", match: (s) => s === "working" },
-  { id: "idle", label: "空闲", match: (s) => s === "idle" || s === "unknown" },
+  { id: "idle", label: "空闲", match: (s) => s === "idle" },
   { id: "finished", label: "已关闭", match: (s) => s === "finished" },
   { id: "all", label: "全部", match: () => true },
 ];
@@ -181,17 +181,25 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const unreadFailures = useMemo(() => new Set(deviceTasks.filter(task =>
     task.status === "failed" && viewedFailures.get(task.id) !== failureAt(task)).map(task => task.id)), [deviceTasks, viewedFailures]);
   const tree = useMemo(() => buildTaskTree(allDeviceTasks, deviceTasks), [allDeviceTasks, deviceTasks]);
+  const filteredLists = useMemo(() => {
+    const search = query.trim().toLowerCase();
+    const toolTasks = deviceTasks.filter(task => tool === "all" || task.tool === tool);
+    return STATUS_FILTERS.map(filter => {
+      const eligible = new Set(toolTasks.filter(task => filter.match(task.status, unreadFailures.has(task.id))).map(task => task.id));
+      const branches = filterTaskTree(tree.roots, eligible, search);
+      return { id: filter.id, label: filter.label, branches, count: branches.reduce((sum, branch) => sum + branch.matchCount, 0) };
+    });
+  }, [tree, deviceTasks, tool, query, unreadFailures]);
+  const selectedFilter = filteredLists.find(filter => filter.id === statusFilter)!;
   const groups = useMemo(() => {
-    const f = STATUS_FILTERS.find((x) => x.id === statusFilter)!;
-    const eligible = new Set(deviceTasks.filter(t => (tool === "all" || t.tool === tool) && f.match(t.status, unreadFailures.has(t.id))).map(t => t.id));
     const groups = new Map<ToolId, TaskBranch[]>();
-    for (const branch of filterTaskTree(tree.roots, eligible, query.trim().toLowerCase())) {
+    for (const branch of selectedFilter.branches) {
       const group = groups.get(branch.task.tool);
       if (group) group.push(branch);
       else groups.set(branch.task.tool, [branch]);
     }
     return [...groups];
-  }, [tree, deviceTasks, tool, statusFilter, query, unreadFailures]);
+  }, [selectedFilter]);
   const navigation = useMemo(() => groups.flatMap(([, branches]) => expandedTasks(branches, collapsedBranches)),
     [groups, collapsedBranches]);
 
@@ -301,11 +309,6 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
     return { ...tool, counts, unreadFailureCount };
   }), [data, deviceTasks, unreadFailures]);
 
-  const filterCount = (id: StatusFilter) => {
-    const f = STATUS_FILTERS.find((x) => x.id === id)!;
-    return deviceTasks.filter((t) => (tool === "all" || t.tool === tool) && f.match(t.status, unreadFailures.has(t.id))).length;
-  };
-
   return (
     <div className={onConnectionSettings ? "app app-android" : "app"}>
       <header className="topbar">
@@ -368,9 +371,9 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
               </select>
             </div>}
             <div className="filters">
-              {STATUS_FILTERS.map((f) => (
+              {filteredLists.map((f) => (
                 <button key={f.id} className={statusFilter === f.id ? "on" : ""} onClick={() => setStatusFilter(f.id)}>
-                  {f.label}<span>{filterCount(f.id)}</span>
+                  {f.label}<span>{f.count}</span>
                 </button>
               ))}
             </div>

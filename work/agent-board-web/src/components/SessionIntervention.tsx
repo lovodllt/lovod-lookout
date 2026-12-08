@@ -27,19 +27,34 @@ const LOCAL_RECEIPTS = 20;
 type OutgoingRequest = Parameters<typeof sendSessionMessage>[1];
 type QueueMenu = { id: string; left: number; top: number; opener?: HTMLButtonElement };
 
-function AndroidBoardImage({ path, alt }: { path: string; alt: string }) {
+function ImageRetry({ onRetry }: { onRetry: () => void }) {
+  return <button type="button" className="chat-image-placeholder" onClick={onRetry}>
+    <ImageIcon size={15} />图片暂时无法读取，点击重试
+  </button>;
+}
+
+function ChatImagePreview({ url, alt }: { url: string; alt: string }) {
+  const native = ANDROID && url.startsWith("/api/");
   const [image, setImage] = useState("");
   const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    if (!native) return;
     let active = true;
-    void loadBoardImage(path).then(
+    void loadBoardImage(url).then(
       value => { if (active) setImage(value); },
       () => { if (active) setFailed(true); },
     );
     return () => { active = false; };
-  }, [path]);
-  return image ? <img src={image} alt={alt} loading="lazy" />
-    : <span className="chat-image-placeholder"><ImageIcon size={15} />{failed ? "图片暂时无法读取" : "正在读取图片…"}</span>;
+  }, [native, url, attempt]);
+  if (failed) return <ImageRetry onRetry={() => {
+    setFailed(false);
+    setImage("");
+    setAttempt(value => value + 1);
+  }} />;
+  const src = native ? image : url;
+  return src ? <img src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} />
+    : <span className="chat-image-placeholder"><ImageIcon size={15} />正在读取图片…</span>;
 }
 
 type ArchiveImage = (url: string) => Promise<void>;
@@ -57,7 +72,7 @@ function ChatImage({ url, alt, saved, onSave }: { url: string; alt: string; save
     finally { setSaving(false); }
   }
   return <div className="chat-image">
-    {ANDROID && url.startsWith("/api/") ? <AndroidBoardImage path={url} alt={alt} /> : <img src={url} alt={alt} loading="lazy" />}
+    <ChatImagePreview key={url} url={url} alt={alt} />
     {saved || archived ? <small>已保存到会话附件</small> : onSave && <button type="button" disabled={saving} onClick={() => void save()}>
       {saving ? "正在保存…" : "保存到会话附件"}
     </button>}

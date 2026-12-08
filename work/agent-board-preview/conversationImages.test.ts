@@ -3,21 +3,30 @@ import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { decodeImage, markdownImagePaths, readMarkdownImage } from './conversationImages.ts';
 
-test('assistant Markdown exposes local images and ignores links and code examples', () => {
+test('assistant Markdown exposes local image links without changing existing attachment indexes', () => {
   const existing = join(tmpdir(), 'published.png');
   const spaced = join(tmpdir(), 'chart with spaces.jpg');
+  const linked = join(tmpdir(), '荒废教室-底图-V6.png');
+  const fromFileUrl = join(tmpdir(), 'Gemini chart.png');
   const markdown = [
+    `[Preview](<${linked}>)`,
+    `![Gemini chart](${pathToFileURL(fromFileUrl)})`,
+    `[Also linked](<${existing}>)`,
     `![Release](${existing})`,
     `![Chart](<${spaced}> "A title")`,
     `![Duplicate](${existing})`,
-    `[Download](${join(tmpdir(), 'link.png')})`,
+    `[Duplicate preview](<${linked}>)`,
+    `[Document](${join(tmpdir(), 'report.pdf')})`,
+    '[Remote](https://example.test/remote.png)',
     '![Remote](https://example.test/remote.png)',
-    `\`![Code](${join(tmpdir(), 'inline.png')})\``,
-    '```md', `![Fenced](${join(tmpdir(), 'fence.png')})`, '```',
+    '[Network share](file://server/share/logo.png)',
+    `\`[Code](${join(tmpdir(), 'inline.png')})\``,
+    '```md', `[Fenced](${join(tmpdir(), 'fence.png')})`, '```',
   ].join('\n');
-  assert.deepEqual(markdownImagePaths(markdown), [existing, spaced]);
+  assert.deepEqual(markdownImagePaths(markdown), [existing, spaced, linked, fromFileUrl]);
 });
 
 test('a Markdown attachment is bounded to the session workspace and temporary outputs', async t => {

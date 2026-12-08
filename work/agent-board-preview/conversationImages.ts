@@ -1,6 +1,7 @@
 import { realpath } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { extname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { nodeIo } from '../agent-lookout/src/collector/files/readOnlyIo.ts';
 
 export const MAX_IMAGES = 3;
@@ -10,18 +11,29 @@ const imagePrefix = /^data:image\/(png|jpeg|gif|webp);base64,/i;
 const imageTypes = new Map([['.png', 'png'], ['.jpg', 'jpeg'], ['.jpeg', 'jpeg'], ['.gif', 'gif'], ['.webp', 'webp']]);
 
 export function markdownImagePaths(text: string) {
-  const paths: string[] = [];
+  const inlinePaths = new Set<string>();
+  const otherPaths = new Set<string>();
   // Skip code spans and fenced examples, which the chat renderer does not treat as image links.
-  const inline = /```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|(`+)[^\n]*?\1|!\[(?:\\.|[^\]\\\n])*\]\([ \t]*(?:<([^>\n]+)>|((?:\\[() ]|[^()\s])+))(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?[ \t]*\)/g;
+  const inline = /```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|(`+)[^\n]*?\1|(!?)\[(?:\\.|[^\]\\\n])*\]\([ \t]*(?:<([^>\n]+)>|((?:\\[() ]|[^()\s])+))(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?[ \t]*\)/g;
   for (const match of text.matchAll(inline)) {
-    const target = match[2] ?? match[3];
+    const target = match[3] ?? match[4];
     if (!target) continue;
     let path = target.replace(/^sandbox:/i, '').replace(/\\([() ])/g, '$1');
-    try { path = decodeURIComponent(path); } catch { /* Preserve literal percent signs in filenames. */ }
+    const fileUrl = /^file:/i.test(path);
+    if (fileUrl) {
+      try {
+        const url = new URL(path);
+        if (url.host || url.search || url.hash) continue;
+        path = fileURLToPath(url);
+      } catch { continue; }
+    } else {
+      try { path = decodeURIComponent(path); } catch { /* Preserve literal percent signs in filenames. */ }
+    }
     if (!isAbsolute(path) || /^[\\/]{2}/.test(path) || /[\x00-\x1f]/.test(path) || !imageTypes.has(extname(path).toLowerCase())) continue;
-    if (!paths.includes(path)) paths.push(path);
+    (match[2] && !fileUrl ? inlinePaths : otherPaths).add(path);
   }
-  return paths;
+  // Existing archives use the original inline-image indexes as part of their keys.
+  return [...new Set([...inlinePaths, ...otherPaths])];
 }
 
 export async function readMarkdownImage(path: string, workspace: string | null) {

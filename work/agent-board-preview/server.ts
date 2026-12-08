@@ -10,6 +10,7 @@ import { asyncAnswerId, encodeAsyncAnswer, type AsyncPrompt } from './asyncQuest
 import { answerCodexQuestion, codexControls, codexQueue, CodexControlError, switchCodexModel, switchCodexServiceTier } from './codexControls.ts';
 import { localCodexAvailable } from './codexRpc.ts';
 import { decodeImage, IMAGE_DATA_URL_LIMIT, markdownImagePaths } from './conversationImages.ts';
+import { chatImageArchive, chatImageKey, type ChatImageKey } from './chatImageArchive.ts';
 import { CONVERSATION_PAGE_USERS } from './conversationHistory.ts';
 import { CONVERSATION_USER_LIMIT } from './activities.ts';
 import { createSessionMessages, SessionMessageError, type MessageEvents } from './sessionMessages.ts';
@@ -36,6 +37,7 @@ const mime: Record<string, string> = {
 const collector = new Worker(new URL(import.meta.url.endsWith('.ts') ? './collector.ts' : './collector.js', import.meta.url));
 const settings = createApiSettings();
 const messages = createSessionMessages();
+const savedImages = chatImageArchive();
 const launches = createSessionLaunches();
 const collectorBuild = lookoutBuild();
 const settingsPath = '/api/v2/settings/summarizer';
@@ -246,7 +248,18 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
   if (!task) { json(response, 404, { error: '当前看板已找不到这条会话。' }); return; }
   if (submit) {
     const action = body as { type?: unknown; questionId?: unknown; answers?: unknown; model?: unknown; effort?: unknown;
-      messageId?: unknown; expectedTurnId?: unknown; serviceTier?: unknown } | null;
+      messageId?: unknown; expectedTurnId?: unknown; serviceTier?: unknown; index?: unknown; source?: unknown } | null;
+    if (action?.type === 'save-image') {
+      const key = chatImageKey(action.messageId, action.index, action.source);
+      if (!key) throw new SessionMessageError('无效的会话图片。', 400);
+      if (!await savedImages.has(id, key)) {
+        const data = await readChatImage(id, key);
+        if (!data || !decodeImage(data)) throw new SessionMessageError('未能读取原图，图片可能已被清理。', 404);
+        await savedImages.save(id, key, data);
+      }
+      json(response, 200, { saved: true });
+      return;
+    }
     const result = action?.type === 'answer'
       ? typeof action.questionId === 'string' && action.questionId.startsWith('async:')
         ? await answerAsyncQuestion(task, action.questionId, action.answers)
@@ -298,30 +311,40 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
     }];
   }) : undefined;
   const imagePath = '/api/v2/tasks/' + encodeURIComponent(id) + '/chat-image';
-  const conversation = data?.conversation?.map(entry => {
-    const link = (index: number, source?: string) => imagePath + '?' + new URLSearchParams({
-      message: entry.id, index: String(index), ...(source ? { source } : {}),
-    });
-    const images = [
-      ...(entry.images ?? []).map((image, index) => image ? link(index) : null),
-      ...markdownImagePaths(entry.text).map((_, index) => link(index, 'markdown')),
+  const conversation = data?.conversation && await Promise.all(data.conversation.map(async entry => {
+    const keys: (ChatImageKey | null)[] = [
+      ...(entry.images ?? []).map((image, index) => image ? { message: entry.id, index, markdown: false } : null),
+      ...markdownImagePaths(entry.text).map((_, index) => ({ message: entry.id, index, markdown: true })),
     ];
-    return { ...entry, images: images.length ? images : undefined };
-  });
+    if (!keys.length) return entry;
+    const images = keys.map(key => key && imagePath + '?' + new URLSearchParams({
+      message: key.message, index: String(key.index), ...(key.markdown ? { source: 'markdown' } : {}),
+    }));
+    const archived = await Promise.all(keys.map(key => key && savedImages.has(id, key)));
+    return { ...entry, images, savedImages: archived.flatMap((saved, index) => saved ? [index] : []) };
+  }));
   const canSteerQueued = queue && codex?.steerTurnId
     ? result.messages.filter(message => message.state === 'queued' && queue.some(item => item.id === message.queueId)).map(message => message.id)
     : undefined;
-  json(response, 200, { ...result, conversation, conversationClipped: data?.conversationClipped, previousCursor: data?.previousCursor, modelDetails, controls, asyncPrompts, canSteerQueued });
+  json(response, 200, { ...result, conversation, conversationClipped: data?.conversationClipped, previousCursor: data?.previousCursor, modelDetails, controls, asyncPrompts, canSteerQueued, canArchiveImages: true });
+}
+
+async function readChatImage(id: string, key: ChatImageKey) {
+  const detail = await collectedDetail('chat-image', id, key);
+  if (detail.status === 200 && typeof detail.body === 'string') return detail.body;
 }
 
 async function taskChatImage(response: ServerResponse, id: string, url: URL) {
-  const message = url.searchParams.get('message');
   const index = url.searchParams.get('index');
-  const markdown = url.searchParams.get('source') === 'markdown';
+  const key = chatImageKey(url.searchParams.get('message'), index && /^\d{1,4}$/.test(index) ? Number(index) : NaN,
+    url.searchParams.get('source') ?? undefined);
   await initial;
-  if (!message || message.length > 512 || !/^\d{1,4}$/.test(index ?? '') || !snapshot?.tasks.some(task => task.id === id)) { response.writeHead(404).end(); return; }
-  const detail = await collectedDetail('chat-image', id, { message, index: Number(index), markdown });
-  const image = detail.status === 200 && typeof detail.body === 'string' && decodeImage(detail.body);
+  if (!key || !snapshot?.tasks.some(task => task.id === id)) { response.writeHead(404).end(); return; }
+  let image = await savedImages.read(id, key);
+  if (!image) {
+    const data = await readChatImage(id, key);
+    image = data ? decodeImage(data) : undefined;
+  }
   if (!image) { response.writeHead(404).end(); return; }
   response.writeHead(200, { 'Content-Type': image.type, 'Content-Length': image.body.length });
   response.end(image.body);

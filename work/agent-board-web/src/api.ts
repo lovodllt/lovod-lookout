@@ -178,6 +178,20 @@ export async function checkSessionReceipt(id: string, requestId: string) {
   return result.receipt;
 }
 
+export function archiveSessionImage(id: string, href: string) {
+  const url = new URL(href, location.origin);
+  if (url.origin !== location.origin || url.pathname !== "/api/v2/tasks/" + encodeURIComponent(id) + "/chat-image") {
+    throw new MessageRequestError("找不到这张会话图片。");
+  }
+  const result = postSessionAction<{ saved?: boolean }>(id, {
+    type: "save-image", messageId: url.searchParams.get("message"), index: Number(url.searchParams.get("index")),
+    source: url.searchParams.get("source") ?? undefined,
+  });
+  return result.then(receipt => {
+    if (receipt.saved !== true) throw new MessageRequestError("这台电脑的采集器暂不支持保存图片。");
+  });
+}
+
 export const answerSessionQuestion = (id: string, questionId: string, answers: Record<string, CodexQuestionAnswer>) =>
   postSessionAction<{ confirmed: boolean; queued?: boolean; detail?: string }>(id, { type: "answer", questionId, answers });
 

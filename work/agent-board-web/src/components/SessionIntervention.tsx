@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import { ArrowDown, ArrowUp, ArrowUpRight, ChevronRight, Ellipsis, FileText, ImageIcon, MessageSquareText, Mic, Plus, Square, X } from "lucide-react";
-import { cancelQueuedMessage, checkSessionReceipt, MessageRequestError, readEarlierMessages, selectSessionModel, selectSessionServiceTier, sendSessionMessage, steerQueuedMessage, useSessionMessages } from "../api";
+import { archiveSessionImage, cancelQueuedMessage, checkSessionReceipt, MessageRequestError, readEarlierMessages, selectSessionModel, selectSessionServiceTier, sendSessionMessage, steerQueuedMessage, useSessionMessages } from "../api";
 import { ANDROID, loadBoardImage } from "../boardTransport";
 import { useSessionDraft } from "../sessionDraft";
 import { dictation, dictationError, type DictationStatus } from "../dictation";
@@ -42,7 +42,31 @@ function AndroidBoardImage({ path, alt }: { path: string; alt: string }) {
     : <span className="chat-image-placeholder"><ImageIcon size={15} />{failed ? "图片暂时无法读取" : "正在读取图片…"}</span>;
 }
 
-function MessageContents({ text, role, images, files }: Pick<ConversationEntry, "text" | "role" | "images" | "files">) {
+type ArchiveImage = (url: string) => Promise<void>;
+
+function ChatImage({ url, alt, saved, onSave }: { url: string; alt: string; saved: boolean; onSave?: ArchiveImage }) {
+  const [archived, setArchived] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  async function save() {
+    if (!onSave || saving) return;
+    setSaving(true);
+    setError("");
+    try { await onSave(url); setArchived(true); }
+    catch (cause) { setError(cause instanceof MessageRequestError ? cause.message : "暂时无法确认图片已保存，请稍后再试。"); }
+    finally { setSaving(false); }
+  }
+  return <div className="chat-image">
+    {ANDROID && url.startsWith("/api/") ? <AndroidBoardImage path={url} alt={alt} /> : <img src={url} alt={alt} loading="lazy" />}
+    {saved || archived ? <small>已保存到会话附件</small> : onSave && <button type="button" disabled={saving} onClick={() => void save()}>
+      {saving ? "正在保存…" : "保存到会话附件"}
+    </button>}
+    {error && !(saved || archived) && <small role="alert">{error}</small>}
+  </div>;
+}
+
+function MessageContents({ text, role, images, savedImages, files, onArchiveImage }: Pick<ConversationEntry, "text" | "role" | "images" | "savedImages" | "files">
+  & { onArchiveImage?: ArchiveImage }) {
   return <>
     {!!files?.length && <div className="chat-file-list" aria-label="文件附件">
       {files.map((file, index) => file.text === undefined
@@ -56,16 +80,16 @@ function MessageContents({ text, role, images, files }: Pick<ConversationEntry, 
       {images.map((url, index) => {
         if (!url) return <span key={index} className="chat-image-placeholder"><ImageIcon size={15} />图片附件</span>;
         const alt = `图片附件 ${index + 1}`;
-        return ANDROID && url.startsWith("/api/") ? <AndroidBoardImage key={url} path={url} alt={alt} />
-          : <img key={index} src={url} alt={alt} loading="lazy" />;
+        return <ChatImage key={url.startsWith("/api/") ? url : index} url={url} alt={alt} saved={savedImages?.includes(index) ?? false}
+          onSave={url.startsWith("/api/v2/tasks/") ? onArchiveImage : undefined} />;
       })}
     </div>}
     <ChatText text={text} preserveLines={role === "user"} />
   </>;
 }
 
-function ChatBubble({ text, role, at, images, files, tool, receipt, onQueueMenu }: Omit<ConversationEntry, "id"> & {
-  tool: Task["tool"]; receipt?: SessionMessage; onQueueMenu?: (event: MouseEvent<HTMLElement>) => void;
+function ChatBubble({ text, role, at, images, savedImages, files, tool, receipt, onQueueMenu, onArchiveImage }: Omit<ConversationEntry, "id"> & {
+  tool: Task["tool"]; receipt?: SessionMessage; onQueueMenu?: (event: MouseEvent<HTMLElement>) => void; onArchiveImage?: ArchiveImage;
 }) {
   const date = new Date(at);
   return (
@@ -76,7 +100,7 @@ function ChatBubble({ text, role, at, images, files, tool, receipt, onQueueMenu 
           <b>{role === "user" ? "你" : TOOL_META[tool].name}</b>
           <time dateTime={date.toISOString()} title={date.toLocaleString("zh-CN")}>{timeLabel.format(date)}</time>
         </div>
-        <MessageContents text={text} role={role} images={images} files={files} />
+        <MessageContents text={text} role={role} images={images} files={files} savedImages={savedImages} onArchiveImage={onArchiveImage} />
         {receipt && (
           <div className="chat-receipt" aria-live="polite">
             <div className="chat-receipt-line">
@@ -110,7 +134,7 @@ function presentationRows(rows: ChatRow[]) {
   return output;
 }
 
-function AssistantProcess({ notes, elapsedMs }: { notes: ConversationEntry[]; elapsedMs?: number }) {
+function AssistantProcess({ notes, elapsedMs, onArchiveImage }: { notes: ConversationEntry[]; elapsedMs?: number; onArchiveImage?: ArchiveImage }) {
   const [expanded, setExpanded] = useState(false);
   return <li className="chat-process">
     <details onToggle={event => setExpanded(event.currentTarget.open)}>
@@ -119,7 +143,7 @@ function AssistantProcess({ notes, elapsedMs }: { notes: ConversationEntry[]; el
         <ChevronRight size={14} className="chat-disclosure-arrow" />
       </summary>
       {expanded && <ol>
-        {notes.map(note => <li key={note.id}><MessageContents {...note} /></li>)}
+        {notes.map(note => <li key={note.id}><MessageContents {...note} onArchiveImage={onArchiveImage} /></li>)}
       </ol>}
     </details>
   </li>;
@@ -177,6 +201,8 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
   const canConnect = connected && canDraft;
   const pageLimit = messageLimit === "all" ? CONVERSATION_PAGE_USERS : Math.min(CONVERSATION_PAGE_USERS, messageLimit);
   const history = useSessionMessages(open ? task.id : null, pageLimit, task.status === "working" || task.status === "needs-you");
+  const onArchiveImage = !readOnly && connected && !history.error && history.data?.canArchiveImages
+    ? (url: string) => archiveSessionImage(task.id, url) : undefined;
   const messages = history.data?.messages ?? [];
   const latestConversation = history.data?.conversation;
   const conversation = archive ? mergeConversation(archive.rows, latestConversation ?? []) : latestConversation ?? [];
@@ -274,6 +300,7 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
   const composerIssue = (error && !foundPending ? error : undefined)
     ?? (!connected ? task.deviceReconnecting ? "设备正在重连，草稿可保留。" : "会话所在设备暂不可达，草稿可保留。" : undefined)
     ?? (history.error ? "暂时无法读取会话的操作能力，连接恢复后可发送。" : undefined)
+    ?? (draftSaveFailed ? "本机草稿存储暂不可用。" : undefined)
     ?? (replyFirst && !prompt ? "请在原 Codex 会话中回复当前问题。" : undefined)
     ?? (textTooLong ? "指令和文本附件合计最多 8000 个字符。" : undefined)
     ?? (imagesUnavailable ? "当前无法发送图片，请移除附件或重连 Codex 服务。" : undefined)
@@ -296,11 +323,11 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
     pending.current = undefined;
     setVerifiedMissing("");
     if (foundPending.state === "rejected") {
+      void saveDraft({ text: draft });
       setError(foundPending.detail ?? "发送失败，草稿已保留。");
     } else {
       void saveDraft({ text: "" });
       setAttachments([]);
-    ?? (draftSaveFailed ? "本机草稿存储暂不可用。" : undefined)
       setError("");
     }
   }, [foundPending, busy, pendingId, receiptChecking]);
@@ -323,7 +350,6 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
     return () => {
       window.removeEventListener("pointerdown", outside);
       window.removeEventListener("resize", close);
-      void saveDraft({ text: draft });
       window.removeEventListener("scroll", close, true);
     };
   }, [menuOpen, open, queueMenu]);
@@ -595,6 +621,7 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
     scrollToLatest();
     setReceived(old => [...old.filter(item => item.id !== body.requestId), optimistic].slice(-LOCAL_RECEIPTS));
     try {
+      await saveDraft({ text: draft, requestId: body.requestId });
       const result = await sendSessionMessage(task.id, body);
       pending.current = undefined;
       setReceived(old => [...old.filter(item => item.id !== result.id), { ...optimistic, ...result, text: optimistic.text, images: optimistic.images, files }].slice(-LOCAL_RECEIPTS));
@@ -602,11 +629,13 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
         void saveDraft({ text: "" });
         setAttachments([]);
       } else {
+        void saveDraft({ text: draft });
         setError(result.detail ?? "发送失败，草稿已保留。");
       }
     } catch (err) {
       if (err instanceof MessageRequestError) {
         pending.current = undefined;
+        void saveDraft({ text: draft });
         setReceived(old => old.filter(item => item.id !== body.requestId));
         setError(err.message);
       } else {
@@ -621,19 +650,16 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
     }
   }
 
-      await saveDraft({ text: draft, requestId: body.requestId });
   async function verifyDelivery() {
     if (!pendingId || receiptChecking || sending.current || !canConnect) return;
     setReceiptChecking(true);
     try {
       const result = await checkSessionReceipt(task.id, pendingId);
-        void saveDraft({ text: draft });
       if (!result) {
         setVerifiedMissing(pendingId);
         setError("暂未找到回执。可以用同一个请求重试。");
         return;
       }
-        void saveDraft({ text: draft });
       pending.current = undefined;
       setVerifiedMissing("");
       setReceived(old => {
@@ -700,10 +726,10 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
             )}
             <ol className="chat-log" ref={log}>
               {presentationRows(visible).map(row => {
-                if ("notes" in row) return <AssistantProcess key={`process:${row.notes[0].id}`} {...row} />;
+                if ("notes" in row) return <AssistantProcess key={`process:${row.notes[0].id}`} {...row} onArchiveImage={onArchiveImage} />;
                 const receipt = row.receipt;
                 const menu = receipt && (canPromote(receipt) || canCancel(receipt));
-                return <ChatBubble key={row.entry.id} {...row.entry} tool={task.tool} receipt={receipt}
+                return <ChatBubble key={row.entry.id} {...row.entry} tool={task.tool} receipt={receipt} onArchiveImage={onArchiveImage}
                   onQueueMenu={menu ? event => showQueueMenu(event, receipt) : undefined} />;
               })}
             </ol>

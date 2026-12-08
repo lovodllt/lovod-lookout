@@ -126,6 +126,7 @@ export type SessionMessage = {
 };
 export type ConversationEntry = {
   id: string; role: "user" | "assistant"; text: string; at: number; images?: (string | null)[];
+  savedImages?: number[];
   files?: ConversationFile[]; phase?: "commentary" | "final"; turnId?: string; elapsedMs?: number;
 };
 export type CodexQuestion = {
@@ -151,5 +152,6 @@ export type SessionMessages = {
   conversationClipped?: boolean; previousCursor?: string; canAttachImages?: boolean; canAttachFiles?: boolean;
   controls?: CodexSessionControls; asyncPrompts?: CodexPrompt[];
   canSteerQueued?: string[]; canCancelQueued?: string[];
+  canArchiveImages?: boolean;
   modelDetails?: { model?: string; effort?: string; serviceTier?: string; source: "current" | "recent" };
 };

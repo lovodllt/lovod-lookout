@@ -171,6 +171,13 @@ export const sendSessionMessage = (id: string, body: {
   model?: string; effort?: string; expectedTurnId?: string;
 }) => postSessionAction<SessionMessage>(id, body);
 
+export async function checkSessionReceipt(id: string, requestId: string) {
+  const query = new URLSearchParams({ receipt: requestId });
+  const result = await getJson<{ receipt?: SessionMessage | null }>(messagesUrl(id) + "?" + query, AbortSignal.timeout(12_000));
+  if (result.receipt === undefined) throw new MessageRequestError("这台电脑的采集器暂不支持核对回执。");
+  return result.receipt;
+}
+
 export const answerSessionQuestion = (id: string, questionId: string, answers: Record<string, CodexQuestionAnswer>) =>
   postSessionAction<{ confirmed: boolean; queued?: boolean; detail?: string }>(id, { type: "answer", questionId, answers });
 

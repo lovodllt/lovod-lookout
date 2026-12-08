@@ -120,6 +120,7 @@ export type SessionMessage = {
   detail?: string;
   conversationMessageId?: string;
   queueId?: string;
+  deliveryConfirmed?: boolean;
   files?: ConversationFile[];
   images?: (string | null)[];
 };

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import { ArrowDown, ArrowUp, ArrowUpRight, ChevronRight, Ellipsis, FileText, ImageIcon, MessageSquareText, Mic, Plus, Square, X } from "lucide-react";
-import { cancelQueuedMessage, MessageRequestError, readEarlierMessages, selectSessionModel, selectSessionServiceTier, sendSessionMessage, steerQueuedMessage, useSessionMessages } from "../api";
+import { cancelQueuedMessage, checkSessionReceipt, MessageRequestError, readEarlierMessages, selectSessionModel, selectSessionServiceTier, sendSessionMessage, steerQueuedMessage, useSessionMessages } from "../api";
 import { ANDROID, loadBoardImage } from "../boardTransport";
 import { dictation, dictationError, type DictationStatus } from "../dictation";
 import { duration, TOOL_META } from "../format";
@@ -13,9 +13,14 @@ import { SessionQuestion } from "./SessionQuestion";
 import { attachmentAccept, draftMessage, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_DRAFT_LENGTH, readDraftAttachment, type DraftAttachment } from "./chatDraft";
 
 const receiptLabels: Record<SessionMessage["state"], string> = {
-  sending: "发送中", queued: "已排队", steered: "已引导本轮", processing: "处理中", completed: "已完成",
-  interrupted: "执行中止", rejected: "发送失败", unconfirmed: "待确认", deleted: "已删除",
+  sending: "正在发送", queued: "看板已排队", steered: "已引导本轮", processing: "等待原会话确认", completed: "本轮已完成",
+  interrupted: "本轮已中止", rejected: "发送失败", unconfirmed: "送达待确认", deleted: "已删除",
 };
+function receiptLabel(receipt: SessionMessage) {
+  if (receipt.state === "queued" && receipt.queueId) return "原客户端已排队";
+  if (receipt.state === "processing" && (receipt.deliveryConfirmed || receipt.conversationMessageId)) return "原客户端已收到";
+  return receiptLabels[receipt.state];
+}
 const timeLabel = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const LOCAL_RECEIPTS = 20;
 type OutgoingRequest = Parameters<typeof sendSessionMessage>[1];
@@ -74,7 +79,7 @@ function ChatBubble({ text, role, at, images, files, tool, receipt, onQueueMenu 
         {receipt && (
           <div className="chat-receipt" aria-live="polite">
             <div className="chat-receipt-line">
-              <span className={`receipt-${receipt.state}`}>{receiptLabels[receipt.state]}</span>
+              <span className={`receipt-${receipt.state}`}>{receiptLabel(receipt)}</span>
               {onQueueMenu && <button type="button" className="chat-queue-actions" aria-haspopup="menu"
                 aria-label="排队消息操作" onClick={onQueueMenu}><Ellipsis size={16} aria-hidden="true" /></button>}
             </div>
@@ -162,6 +167,8 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
   const earlierRequest = useRef<AbortController>(undefined);
   const scrollAnchor = useRef<{ top: number; height: number }>(undefined);
   const pending = useRef<OutgoingRequest>(undefined);
+  const [receiptChecking, setReceiptChecking] = useState(false);
+  const [verifiedMissing, setVerifiedMissing] = useState("");
   const sending = useRef(false);
   const antigravityCli = task.tool === "gemini" && task.surface === "Antigravity CLI";
   const canDraft = !readOnly && (antigravityCli || (task.tool === "codex" && ["CLI", "桌面端"].includes(task.surface)));
@@ -192,9 +199,9 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
   for (const receipt of receipts) {
     if (receipt.conversationMessageId && conversationIds.has(receipt.conversationMessageId)) {
       attached.set(receipt.conversationMessageId, receipt);
-    } else if (receipt.state === "queued" || receipt.state === "steered"
-      || receipt.state === "sending" || receipt.state === "unconfirmed"
-      || (antigravityCli && ["processing", "rejected", "interrupted"].includes(receipt.state))) {
+    } else if (["queued", "steered", "sending", "unconfirmed"].includes(receipt.state)
+      || (!receipt.conversationMessageId && (antigravityCli || received.some(item => item.id === receipt.id))
+        && ["processing", "rejected", "interrupted", "completed"].includes(receipt.state))) {
       waiting.push(receipt);
     }
   }
@@ -205,7 +212,9 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
   const userIndices = ordered.flatMap(({ entry }, index) => entry.role === "user" ? [index] : []);
   const userStart = (messageLimit === "all" ? userIndices[0] : userIndices.at(-messageLimit) ?? userIndices[0]) ?? -1;
   const visible = userStart < 0 ? [] : ordered.filter((row, index) => index >= userStart || row.receipt?.state === "queued");
-  const foundPending = pending.current && messages.some(item => item.id === pending.current?.requestId);
+  const pendingRequest = pending.current;
+  const foundPending = pendingRequest && messages.find(item => item.id === pendingRequest.requestId);
+  const canRetry = !!pendingRequest && verifiedMissing === pendingRequest.requestId;
   const controls = history.data?.controls;
   const reported = history.data?.modelDetails ?? (controls?.model || controls?.effort
     ? { model: controls.model, effort: controls.effort, source: "current" as const } : undefined);
@@ -243,7 +252,7 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
     readOnly={!canEditModel} note={history.loading ? undefined : modelNote}
     defaults={controls?.modelOnSend && !reported?.model} recent={reported?.source === "recent" && (!canEditModel || !model)}
     emptyLabel={canEditModel && model ? "未选择" : "未读取到"}
-    disabled={(canEditModel || controls?.serviceTier !== undefined) && (busy || changingModel || Boolean(history.error))}
+    disabled={(canEditModel || controls?.serviceTier !== undefined) && (busy || !!pendingRequest || changingModel || Boolean(history.error))}
     onModel={value => void changePreferences(value, controls?.models.find(item => item.id === value)?.efforts?.includes(chosenEffort) ? chosenEffort : undefined)}
     onEffort={value => void changePreferences(chosenModel, value || undefined)} />;
   const pendingModel = controls?.modelOnSend && model !== controls.model ? model : "";
@@ -256,10 +265,11 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
   const textTooLong = outgoingText.length > MAX_DRAFT_LENGTH;
   const imagesUnavailable = outgoingImages.length > 0 && !canAttachImages;
   const filesUnavailable = outgoingFiles.length > 0 && !canAttachFiles;
-  const submitLabel = readingFiles ? "读取附件中" : busy ? "发送中" : foundPending ? "已找到发送记录" : pending.current ? "重试发送"
+  const submitLabel = readingFiles ? "读取附件中" : busy ? "发送中" : foundPending ? "已找到发送记录" : pendingRequest ? canRetry ? "重试发送" : "等待核对"
     : primaryAction === "steer" ? "引导本轮" : "发送";
   const composerIssue = (error && !foundPending ? error : undefined)
-    ?? (!connected || history.error ? "同步暂时中断，仍可写草稿，连接恢复后可发送。" : undefined)
+    ?? (!connected ? task.deviceReconnecting ? "设备正在重连，草稿可保留。" : "会话所在设备暂不可达，草稿可保留。" : undefined)
+    ?? (history.error ? "暂时无法读取会话的操作能力，连接恢复后可发送。" : undefined)
     ?? (replyFirst && !prompt ? "请在原 Codex 会话中回复当前问题。" : undefined)
     ?? (textTooLong ? "指令和文本附件合计最多 8000 个字符。" : undefined)
     ?? (imagesUnavailable ? "当前无法发送图片，请移除附件或重连 Codex 服务。" : undefined)
@@ -269,12 +279,26 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
   const localDictation = voiceInput?.provider === "local";
   const canSend = canConnect && !history.error && !(localDictation && (recordingVoice || startingDictation))
     && (!!outgoingText || outgoingImages.length > 0 || outgoingFiles.length > 0)
-    && !textTooLong && !busy && !changingModel && !readingFiles && !foundPending && !imagesUnavailable && !filesUnavailable;
+    && !textTooLong && !busy && !changingModel && !readingFiles && !foundPending && !imagesUnavailable && !filesUnavailable
+    && (!pendingRequest || canRetry);
   const canSubmit = canSend && !!primaryAction && ((!pendingModel && !pendingEffort) || !!controls?.canChangeModel || primaryAction === "steer");
   const showSteer = !!steerTurnId && !!mode && !pending.current;
-  const canDictate = canDraft && !!voiceInput?.enabled && voiceInput.available;
+  const canDictate = canDraft && !pendingRequest && !!voiceInput?.enabled && voiceInput.available;
   const voiceLabel = !voiceInput?.available ? "本机听写暂不可用" : !voiceInput.enabled ? "请在会话设置中启用麦克风输入"
     : localDictation ? (startingDictation ? "正在处理听写" : recordingVoice ? "结束并转写" : "开始听写") : "系统听写";
+
+  useEffect(() => {
+    if (!foundPending || pending.current?.requestId !== foundPending.id) return;
+    pending.current = undefined;
+    setVerifiedMissing("");
+    if (foundPending.state === "rejected") {
+      setError(foundPending.detail ?? "发送失败，草稿已保留。");
+    } else {
+      setDraft("");
+      setAttachments([]);
+      setError("");
+    }
+  }, [foundPending]);
 
   useEffect(() => {
     if (openInitially) setOpen(true);
@@ -407,6 +431,7 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
   }, [open, draft]);
 
   function updateDraft(value: string) {
+    if (pending.current) return;
     setDraft(value);
     pending.current = undefined;
     setError("");
@@ -450,7 +475,7 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
   }
 
   async function changePreferences(value: string, strength?: string) {
-    pending.current = undefined;
+    if (pending.current) return;
     setModel(value);
     setEffort(strength ?? "");
     setError("");
@@ -482,7 +507,7 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
   }
 
   async function addFiles(files: File[]) {
-    if (!mode || busy || attaching.current || files.length === 0) return;
+    if (!mode || busy || attaching.current || files.length === 0 || pending.current) return;
     attaching.current = true;
     setReadingFiles(true);
     setError("");
@@ -559,6 +584,7 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
     const files = attachments.flatMap(file => file.kind === "image" ? [] : [{ name: file.name, text: file.kind === "text" ? file.text : undefined }]);
     const optimistic: SessionMessage = { id: body.requestId, text: draft.trim(), images: body.images, files, at: Date.now(), state: "sending" };
     sending.current = true;
+    setVerifiedMissing("");
     setBusy(true);
     setError("");
     scrollToLatest();
@@ -581,12 +607,39 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
       } else {
         pending.current = body;
         setReceived(old => old.map(item => item.id === body.requestId ? { ...item, state: "unconfirmed" } : item));
-        setError("未收到回执。可查看发送记录，或重试同一条请求。");
+        setError("未收到回执，请先核对送达情况。");
       }
     } finally {
       sending.current = false;
       setBusy(false);
       textarea.current?.focus();
+    }
+  }
+
+  async function verifyDelivery() {
+    const request = pending.current;
+    if (!request || receiptChecking || sending.current || !canConnect) return;
+    setReceiptChecking(true);
+    try {
+      const result = await checkSessionReceipt(task.id, request.requestId);
+      if (pending.current !== request) return;
+      if (!result) {
+        setVerifiedMissing(request.requestId);
+        setError("暂未找到回执。可以用同一个请求重试。");
+        return;
+      }
+      pending.current = undefined;
+      setVerifiedMissing("");
+      setReceived(old => old.map(item => item.id === result.id ? { ...result, text: item.text, images: item.images, files: item.files } : item));
+      if (result.state !== "rejected") {
+        setDraft("");
+        setAttachments([]);
+        setError("");
+      } else setError(result.detail ?? "发送失败，草稿已保留。");
+    } catch (cause) {
+      if (pending.current === request) setError(cause instanceof MessageRequestError ? cause.message : "暂时无法核对回执，请稍后再试。");
+    } finally {
+      setReceiptChecking(false);
     }
   }
 
@@ -661,7 +714,7 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
                 {attachments.map(file => <li key={file.id}>
                   {file.kind === "image" ? <img src={file.dataUrl} alt="" /> : <FileText size={18} />}
                   <span title={file.name}>{file.name}</span>
-                  <button type="button" aria-label={`移除 ${file.name}`} disabled={busy || readingFiles} onClick={() => {
+                  <button type="button" aria-label={`移除 ${file.name}`} disabled={busy || readingFiles || !!pendingRequest} onClick={() => {
                     pending.current = undefined;
                     setAttachments(current => current.filter(item => item.id !== file.id));
                     setError("");
@@ -669,7 +722,7 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
                 </li>)}
               </ul>}
               <textarea ref={textarea} aria-label="给当前会话的指令" placeholder={composerPlaceholder} rows={1} maxLength={MAX_DRAFT_LENGTH}
-                readOnly={busy} value={draft} onChange={event => updateDraft(event.target.value)}
+                readOnly={busy || !!pendingRequest} value={draft} onChange={event => updateDraft(event.target.value)}
                 onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
                 onPaste={event => {
                   const files = Array.from(event.clipboardData.files);
@@ -696,7 +749,9 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
                   }} />
                 <div className="chat-composer-start">
                   <button type="button" className="chat-attach" aria-label="添加附件" title={canAttachFiles ? "添加文本、文档或图片" : canAttachImages ? "添加图片或文本文件" : "添加文本文件"}
-                    disabled={!mode || busy || readingFiles} onClick={() => filePicker.current?.click()}><Plus size={18} aria-hidden="true" /></button>
+                    disabled={!mode || busy || readingFiles || !!pendingRequest} onClick={() => filePicker.current?.click()}><Plus size={18} aria-hidden="true" /></button>
+                  {pendingRequest && !canRetry && <button type="button" className="chat-steer-action"
+                    disabled={!canConnect || busy || receiptChecking} onClick={() => void verifyDelivery()}>{receiptChecking ? "正在核对…" : "核对送达"}</button>}
                   {showSteer && <button type="button" className="chat-steer-action"
                     disabled={!canSend} onClick={() => void sendDraft("steer")}>引导本轮</button>}
                 </div>
@@ -718,7 +773,7 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
             {composerIssue && <p className="chat-error" role="alert">{composerIssue}</p>}
           </form>
         ) : <footer className="chat-readonly chat-composer-actions">
-          <span>{history.data?.reason ?? "当前会话仅支持查看。"}</span>
+          <span>{readOnly ? "当前入口只提供查看权限。" : history.data?.reason ?? (history.loading ? "正在读取会话的操作能力…" : "当前客户端仅提供会话记录。")}</span>
           <div className="chat-composer-end">{modelControls}</div>
         </footer>}
         </div>

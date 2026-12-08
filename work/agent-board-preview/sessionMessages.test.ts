@@ -26,9 +26,12 @@ test('intervention queues an active thread once and updates only from matching t
   const messages = createSessionMessages(path, send, async () => true);
   const reopened = createSessionMessages(path, send, async () => true);
   try {
+    assert.equal(messages.checkReceipt(task, body.requestId), null);
     const [first, duplicate] = await Promise.all([messages.submit(task, body), messages.submit(task, body)]);
     assert.deepEqual(calls, [[thread, body.text, 'queue']]);
     assert.equal(first.id, duplicate.id);
+    assert.equal(reopened.checkReceipt(task, body.requestId)?.state, 'queued');
+    assert.equal(reopened.checkReceipt({ ...task, id: 'codex:' + randomUUID() }, body.requestId), null);
     assert.equal((await reopened.submit(task, body)).state, 'queued');
     await assert.rejects(messages.submit(task, { ...body, text: '另一条消息' }), { status: 409 });
     await assert.rejects(messages.submit(task, { ...body, requestId: randomUUID() }), { status: 409 });
@@ -43,6 +46,7 @@ test('intervention queues an active thread once and updates only from matching t
     })).messages[0];
     assert.equal(processing.state, 'processing');
     assert.equal(processing.conversationMessageId, 'user-line');
+    assert.equal(processing.deliveryConfirmed, true);
     assert.equal((await reopened.list(task, {
       inputs, turns: [{ turnId: 'target-turn', outcome: 'completed' }],
     })).messages[0].state, 'completed');
@@ -85,7 +89,7 @@ test('queued preview keeps attachment names and text together on an existing dat
     assert.deepEqual(result.files, [{ name: 'notes.txt' }, { name: 'outcome.md' }]);
     assert.deepEqual(result.images, [null]);
     const [queued] = (await reopened.list(task)).messages;
-    assert.deepEqual(queued, { ...result, conversationMessageId: undefined });
+    assert.deepEqual(queued, { ...result, conversationMessageId: undefined, detail: '等待当前回合结束。' });
   } finally {
     reopened.close();
     messages.close();
@@ -396,6 +400,7 @@ test('Cancelling an Antigravity queue entry keeps the next message sendable', as
   const next = await messages.submit(task, { requestId: randomUUID(), text: '发送下一条', mode: 'queue' });
   assert.ok((await messages.list(task)).canCancelQueued?.includes(first.id));
   assert.equal((await messages.cancelQueued(task, first.id)).state, 'deleted');
+  assert.equal(messages.checkReceipt(task, first.id)?.state, 'deleted');
   await messages.dispatchReady([{ ...task, status: 'idle' }]);
   await assert.rejects(messages.cancelQueued(task, next.id), { status: 409 });
   assert.deepEqual(sent, ['发送下一条']);

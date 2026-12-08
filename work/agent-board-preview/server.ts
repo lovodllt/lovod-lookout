@@ -259,6 +259,11 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
     json(response, 200, result);
     return;
   }
+  const checkReceipt = url.searchParams.get('receipt');
+  if (checkReceipt !== null) {
+    json(response, 200, { receipt: messages.checkReceipt(task, checkReceipt) });
+    return;
+  }
   const before = url.searchParams.get('before') ?? undefined;
   const rawLimit = url.searchParams.get('limit');
   if (before !== undefined && (!before.length || before.length > 512 || /[\x00-\x1f]/.test(before))

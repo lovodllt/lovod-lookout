@@ -326,6 +326,7 @@ export function createSessionMessages(
     const meta = row.preview_meta ? JSON.parse(row.preview_meta) as { files: { name: string }[]; imageCount: number } : undefined;
     return {
       id: row.id, text: row.preview, at: row.created_at, state, detail: row.detail ?? undefined, queueId: row.queue_id ?? undefined,
+      deliveryConfirmed: !!row.turn_id || state === 'steered',
       files: meta?.files.length ? meta.files : undefined, images: meta?.imageCount ? Array<null>(meta.imageCount).fill(null) : undefined,
     };
   }
@@ -349,6 +350,13 @@ export function createSessionMessages(
   function receipt(task: MessageTarget, id: string) {
     const row = getReceiptRow(task.id, id);
     if (row) return view(row);
+  }
+
+  function checkReceipt(task: MessageTarget, id: string) {
+    if (!requestIdPattern.test(id)) throw new SessionMessageError('发送回执编号不正确。', 400);
+    if (!store && !existsSync(path)) return null;
+    const row = database().prepare('SELECT * FROM messages WHERE task_id = ? AND id = ?').get(task.id, id) as Stored | undefined;
+    return row ? view(row) : null;
   }
 
   async function promote(task: MessageTarget, id: unknown, expectedTurnId: unknown, questionId?: string) {
@@ -492,7 +500,13 @@ export function createSessionMessages(
     }
     const canCancelQueued = recent.filter(row => row.state === 'queued' && row.mode !== 'answer'
       && (agyId ? row.dispatch_text !== null : nativeQueue?.some(item => item.id === row.queue_id))).map(row => row.id);
-    return { ...cap, canAttachImages, canAttachFiles, canCancelQueued, messages: recent.map(row => includeConversationMessage(row, evidence)) };
+    return { ...cap, canAttachImages, canAttachFiles, canCancelQueued, messages: recent.map(row => {
+      const message = includeConversationMessage(row, evidence);
+      if (message.state !== 'queued' || message.queueId || message.detail) return message;
+      const detail = cap.reason || (task.status === 'needs-you' ? '等待原会话处理当前问题。'
+        : agyBusy(task) ? '等待当前回合结束。' : '等待本机调度发送。');
+      return { ...message, detail };
+    }) };
   }
 
   async function submit(task: MessageTarget, raw: unknown, directAnswer = false) {
@@ -584,5 +598,5 @@ export function createSessionMessages(
     store = undefined;
   }
 
-  return { list, submit, receipt, promote, cancelQueued, dispatchReady, close };
+  return { list, submit, receipt, checkReceipt, promote, cancelQueued, dispatchReady, close };
 }

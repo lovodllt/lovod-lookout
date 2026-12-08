@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { zstdCompressSync } from 'node:zlib';
 import type { OpenFile } from '../agent-lookout/src/collector/files/readOnlyIo.ts';
-import { parseCodex, parseDsh } from './activities.ts';
+import { parseAntigravity, parseCodex, parseDsh } from './activities.ts';
 import { conversationPage, readConversationLog } from './conversationHistory.ts';
 
 const epoch = 1796000000000;
@@ -24,6 +24,18 @@ test('custom user limits and pages keep entire user and assistant groups', () =>
   assert.deepEqual([...earlier.conversation, ...latest.conversation], all);
   assert.equal(earlier.previousCursor, undefined);
   assert.equal(conversationPage(all, 3, 'missing'), undefined);
+});
+
+test('a transcript with only assistant messages can be read and paged', () => {
+  const transcript = ['first', 'second', 'last'].map((content, i) => JSON.stringify({
+    type: 'PLANNER_RESPONSE', status: 'DONE', step_index: i, created_at: new Date(epoch + i).toISOString(), content,
+  })).join('\n');
+  const entries = parseAntigravity(transcript).conversation!;
+  const latest = conversationPage(entries, 2)!;
+  assert.deepEqual(latest.conversation.map(entry => entry.text), ['second', 'last']);
+  const earlier = conversationPage(entries, 2, latest.previousCursor)!;
+  assert.deepEqual(earlier.conversation.map(entry => entry.text), ['first']);
+  assert.equal(earlier.previousCursor, undefined);
 });
 
 function memoryFile(data: Buffer): OpenFile {

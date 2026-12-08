@@ -67,14 +67,15 @@ export async function readConversationLog(file: OpenFile, source: SourceId, comp
 }
 
 export function conversationPage(rows: ConversationEntry[], limit: number, before?: string, clipped = false) {
-  const end = before ? rows.findIndex(row => row.id === before && row.role === 'user') : rows.length;
+  const pageRole = rows.some(row => row.role === 'user') ? 'user' : 'assistant';
+  const end = before ? rows.findIndex(row => row.id === before && row.role === pageRole) : rows.length;
   if (end < 0) return undefined;
-  let users = 0;
+  let messages = 0;
   let start = end;
   for (let i = end - 1; i >= 0; i--) {
-    if (rows[i].role !== 'user') continue;
+    if (rows[i].role !== pageRole) continue;
     start = i;
-    if (++users === limit) break;
+    if (++messages === limit) break;
   }
   const conversation = rows.slice(start, end);
   const previousCursor = start < end && (start > 0 || (clipped && !before)) ? conversation[0].id : undefined;

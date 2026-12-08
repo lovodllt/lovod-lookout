@@ -223,8 +223,9 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
   const conversation = archive ? mergeConversation(archive.rows, latestConversation ?? []) : latestConversation ?? [];
   const cursor = archive ? archive.cursor : history.data?.previousCursor;
   const clipped = archive ? archive.clipped : history.data?.conversationClipped;
+  const historyUsers = conversation.filter(entry => entry.role === "user").length;
   const remaining = messageLimit === "all" ? CONVERSATION_PAGE_USERS
-    : messageLimit - conversation.filter(entry => entry.role === "user").length;
+    : messageLimit - (historyUsers || conversation.length);
   const canLoadEarlier = !!cursor && remaining > 0;
   const conversationIds = new Set(conversation.map(item => item.id));
   const receipts = [...messages.map(item => {
@@ -253,8 +254,8 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
     ...waiting.map(receipt => ({ entry: { ...receipt, role: "user" as const }, receipt })),
   ].sort((left, right) => left.entry.at - right.entry.at);
   const userIndices = ordered.flatMap(({ entry }, index) => entry.role === "user" ? [index] : []);
-  const userStart = (messageLimit === "all" ? userIndices[0] : userIndices.at(-messageLimit) ?? userIndices[0]) ?? -1;
-  const visible = userStart < 0 ? [] : ordered.filter((row, index) => index >= userStart || row.receipt?.state === "queued");
+  const userStart = (messageLimit === "all" ? userIndices[0] : userIndices.at(-messageLimit) ?? userIndices[0]) ?? 0;
+  const visible = ordered.filter((row, index) => index >= userStart || row.receipt?.state === "queued");
   const pendingRequest = pending.current;
   const pendingId = pendingRequest?.requestId ?? savedDraft.requestId;
   const foundPending = pendingId && messages.find(item => item.id === pendingId);

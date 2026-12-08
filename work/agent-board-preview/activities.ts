@@ -63,7 +63,7 @@ function recentConversation(steps: Step[], chat: Map<string, ChatBody>, userLimi
       if (++userMessages === userLimit) break;
     }
   }
-  return messages.slice(0, oldestUser + 1).reverse();
+  return (oldestUser < 0 ? messages : messages.slice(0, oldestUser + 1)).reverse();
 }
 
 function imageBlocks(blocks: unknown) {

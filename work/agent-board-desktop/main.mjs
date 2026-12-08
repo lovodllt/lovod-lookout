@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { openDesktopBoard, requestDeadline } from './desktopBoard.mjs';
 import { desktopDictation } from './dictation.mjs';
 import { failureAcknowledgements } from './failureAcknowledgements.mjs';
+import { sessionDrafts } from './sessionDrafts.mjs';
 import { desktopNotices } from './desktopNotices.mjs';
 
 const resources = fileURLToPath(new URL('.', import.meta.url));
@@ -294,6 +295,7 @@ async function start() {
 
   dictation = desktopDictation(stateDirectory);
   const failures = failureAcknowledgements(stateDirectory);
+  const drafts = sessionDrafts(stateDirectory);
   function validateBoardWindow(event) {
     if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents
       || event.senderFrame !== event.sender.mainFrame || new URL(event.senderFrame.url).origin !== localOrigin) {
@@ -324,6 +326,14 @@ async function start() {
   ipcMain.handle('lookout:failures-mark', (event, id, at) => {
     validateBoardWindow(event);
     return failures.mark(id, at);
+  });
+  ipcMain.handle('lookout:draft-read', (event, id) => {
+    validateBoardWindow(event);
+    return drafts.read(id);
+  });
+  ipcMain.handle('lookout:draft-save', (event, id, value) => {
+    validateBoardWindow(event);
+    return drafts.save(id, value);
   });
   ipcMain.handle('lookout:dictation-status', event => {
     validateBoardWindow(event);

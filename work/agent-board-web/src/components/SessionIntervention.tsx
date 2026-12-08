@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type Mous
 import { ArrowDown, ArrowUp, ArrowUpRight, ChevronRight, Ellipsis, FileText, ImageIcon, MessageSquareText, Mic, Plus, Square, X } from "lucide-react";
 import { cancelQueuedMessage, checkSessionReceipt, MessageRequestError, readEarlierMessages, selectSessionModel, selectSessionServiceTier, sendSessionMessage, steerQueuedMessage, useSessionMessages } from "../api";
 import { ANDROID, loadBoardImage } from "../boardTransport";
+import { useSessionDraft } from "../sessionDraft";
 import { dictation, dictationError, type DictationStatus } from "../dictation";
 import { duration, TOOL_META } from "../format";
 import type { ConversationEntry, MessageAction, SessionMessage, Task } from "../types";
@@ -144,7 +145,8 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
   const desktopDictationUsed = useRef(false);
   const [open, setOpen] = useState(openInitially);
   const [showLatest, setShowLatest] = useState(false);
-  const [draft, setDraft] = useState("");
+  const { value: savedDraft, ready: draftReady, failed: draftSaveFailed, save: saveDraft } = useSessionDraft(task.id);
+  const draft = savedDraft.text;
   const [startingDictation, setStartingDictation] = useState(false);
   const [recordingVoice, setRecordingVoice] = useState(false);
   const [model, setModel] = useState("");
@@ -213,8 +215,10 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
   const userStart = (messageLimit === "all" ? userIndices[0] : userIndices.at(-messageLimit) ?? userIndices[0]) ?? -1;
   const visible = userStart < 0 ? [] : ordered.filter((row, index) => index >= userStart || row.receipt?.state === "queued");
   const pendingRequest = pending.current;
-  const foundPending = pendingRequest && messages.find(item => item.id === pendingRequest.requestId);
-  const canRetry = !!pendingRequest && verifiedMissing === pendingRequest.requestId;
+  const pendingId = pendingRequest?.requestId ?? savedDraft.requestId;
+  const foundPending = pendingId && messages.find(item => item.id === pendingId);
+  const canRetry = !!pendingId && verifiedMissing === pendingId;
+  const draftLocked = !!pendingId && (!canRetry || !!pendingRequest);
   const controls = history.data?.controls;
   const reported = history.data?.modelDetails ?? (controls?.model || controls?.effort
     ? { model: controls.model, effort: controls.effort, source: "current" as const } : undefined);
@@ -252,7 +256,7 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
     readOnly={!canEditModel} note={history.loading ? undefined : modelNote}
     defaults={controls?.modelOnSend && !reported?.model} recent={reported?.source === "recent" && (!canEditModel || !model)}
     emptyLabel={canEditModel && model ? "未选择" : "未读取到"}
-    disabled={(canEditModel || controls?.serviceTier !== undefined) && (busy || !!pendingRequest || changingModel || Boolean(history.error))}
+    disabled={(canEditModel || controls?.serviceTier !== undefined) && (busy || draftLocked || changingModel || Boolean(history.error))}
     onModel={value => void changePreferences(value, controls?.models.find(item => item.id === value)?.efforts?.includes(chosenEffort) ? chosenEffort : undefined)}
     onEffort={value => void changePreferences(chosenModel, value || undefined)} />;
   const pendingModel = controls?.modelOnSend && model !== controls.model ? model : "";
@@ -265,7 +269,7 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
   const textTooLong = outgoingText.length > MAX_DRAFT_LENGTH;
   const imagesUnavailable = outgoingImages.length > 0 && !canAttachImages;
   const filesUnavailable = outgoingFiles.length > 0 && !canAttachFiles;
-  const submitLabel = readingFiles ? "读取附件中" : busy ? "发送中" : foundPending ? "已找到发送记录" : pendingRequest ? canRetry ? "重试发送" : "等待核对"
+  const submitLabel = readingFiles ? "读取附件中" : busy ? "发送中" : foundPending ? "已找到发送记录" : pendingId ? canRetry ? "重试发送" : "等待核对"
     : primaryAction === "steer" ? "引导本轮" : "发送";
   const composerIssue = (error && !foundPending ? error : undefined)
     ?? (!connected ? task.deviceReconnecting ? "设备正在重连，草稿可保留。" : "会话所在设备暂不可达，草稿可保留。" : undefined)
@@ -280,25 +284,26 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
   const canSend = canConnect && !history.error && !(localDictation && (recordingVoice || startingDictation))
     && (!!outgoingText || outgoingImages.length > 0 || outgoingFiles.length > 0)
     && !textTooLong && !busy && !changingModel && !readingFiles && !foundPending && !imagesUnavailable && !filesUnavailable
-    && (!pendingRequest || canRetry);
+    && draftReady && (!pendingId || canRetry);
   const canSubmit = canSend && !!primaryAction && ((!pendingModel && !pendingEffort) || !!controls?.canChangeModel || primaryAction === "steer");
-  const showSteer = !!steerTurnId && !!mode && !pending.current;
-  const canDictate = canDraft && !pendingRequest && !!voiceInput?.enabled && voiceInput.available;
+  const showSteer = !!steerTurnId && !!mode && !pendingId;
+  const canDictate = canDraft && draftReady && !draftLocked && !!voiceInput?.enabled && voiceInput.available;
   const voiceLabel = !voiceInput?.available ? "本机听写暂不可用" : !voiceInput.enabled ? "请在会话设置中启用麦克风输入"
     : localDictation ? (startingDictation ? "正在处理听写" : recordingVoice ? "结束并转写" : "开始听写") : "系统听写";
 
   useEffect(() => {
-    if (!foundPending || pending.current?.requestId !== foundPending.id) return;
+    if (busy || receiptChecking || !foundPending || pendingId !== foundPending.id) return;
     pending.current = undefined;
     setVerifiedMissing("");
     if (foundPending.state === "rejected") {
       setError(foundPending.detail ?? "发送失败，草稿已保留。");
     } else {
-      setDraft("");
+      void saveDraft({ text: "" });
       setAttachments([]);
+    ?? (draftSaveFailed ? "本机草稿存储暂不可用。" : undefined)
       setError("");
     }
-  }, [foundPending]);
+  }, [foundPending, busy, pendingId, receiptChecking]);
 
   useEffect(() => {
     if (openInitially) setOpen(true);
@@ -318,6 +323,7 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
     return () => {
       window.removeEventListener("pointerdown", outside);
       window.removeEventListener("resize", close);
+      void saveDraft({ text: draft });
       window.removeEventListener("scroll", close, true);
     };
   }, [menuOpen, open, queueMenu]);
@@ -431,9 +437,8 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
   }, [open, draft]);
 
   function updateDraft(value: string) {
-    if (pending.current) return;
-    setDraft(value);
-    pending.current = undefined;
+    if (draftLocked || !draftReady) return;
+    void saveDraft({ text: value, requestId: pendingId });
     setError("");
   }
 
@@ -475,7 +480,7 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
   }
 
   async function changePreferences(value: string, strength?: string) {
-    if (pending.current) return;
+    if (draftLocked) return;
     setModel(value);
     setEffort(strength ?? "");
     setError("");
@@ -507,7 +512,7 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
   }
 
   async function addFiles(files: File[]) {
-    if (!mode || busy || attaching.current || files.length === 0 || pending.current) return;
+    if (!mode || busy || attaching.current || files.length === 0 || draftLocked) return;
     attaching.current = true;
     setReadingFiles(true);
     setError("");
@@ -575,7 +580,7 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
     if (sending.current || !(action === primaryAction ? canSubmit : action === "steer" && showSteer && canSend)) return;
     if (action === "steer" ? !steerTurnId && pending.current?.mode !== "steer" : !mode) return;
     const body = pending.current ?? {
-      requestId: crypto.randomUUID(), text: outgoingText, mode: action, images: outgoingImages,
+      requestId: pendingId ?? crypto.randomUUID(), text: outgoingText, mode: action, images: outgoingImages,
       files: outgoingFiles.length ? outgoingFiles : undefined,
       model: action === "steer" ? undefined : pendingModel || undefined,
       effort: action === "steer" ? undefined : pendingEffort || undefined,
@@ -594,7 +599,7 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
       pending.current = undefined;
       setReceived(old => [...old.filter(item => item.id !== result.id), { ...optimistic, ...result, text: optimistic.text, images: optimistic.images, files }].slice(-LOCAL_RECEIPTS));
       if (result.state !== "rejected") {
-        setDraft("");
+        void saveDraft({ text: "" });
         setAttachments([]);
       } else {
         setError(result.detail ?? "发送失败，草稿已保留。");
@@ -616,28 +621,36 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
     }
   }
 
+      await saveDraft({ text: draft, requestId: body.requestId });
   async function verifyDelivery() {
-    const request = pending.current;
-    if (!request || receiptChecking || sending.current || !canConnect) return;
+    if (!pendingId || receiptChecking || sending.current || !canConnect) return;
     setReceiptChecking(true);
     try {
-      const result = await checkSessionReceipt(task.id, request.requestId);
-      if (pending.current !== request) return;
+      const result = await checkSessionReceipt(task.id, pendingId);
+        void saveDraft({ text: draft });
       if (!result) {
-        setVerifiedMissing(request.requestId);
+        setVerifiedMissing(pendingId);
         setError("暂未找到回执。可以用同一个请求重试。");
         return;
       }
+        void saveDraft({ text: draft });
       pending.current = undefined;
       setVerifiedMissing("");
-      setReceived(old => old.map(item => item.id === result.id ? { ...result, text: item.text, images: item.images, files: item.files } : item));
+      setReceived(old => {
+        const item = old.find(message => message.id === result.id);
+        return [...old.filter(message => message.id !== result.id), item
+          ? { ...result, text: item.text, images: item.images, files: item.files } : result].slice(-LOCAL_RECEIPTS);
+      });
       if (result.state !== "rejected") {
-        setDraft("");
+        void saveDraft({ text: "" });
         setAttachments([]);
         setError("");
-      } else setError(result.detail ?? "发送失败，草稿已保留。");
+      } else {
+        void saveDraft({ text: draft });
+        setError(result.detail ?? "发送失败，草稿已保留。");
+      }
     } catch (cause) {
-      if (pending.current === request) setError(cause instanceof MessageRequestError ? cause.message : "暂时无法核对回执，请稍后再试。");
+      setError(cause instanceof MessageRequestError ? cause.message : "暂时无法核对回执，请稍后再试。");
     } finally {
       setReceiptChecking(false);
     }
@@ -714,7 +727,7 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
                 {attachments.map(file => <li key={file.id}>
                   {file.kind === "image" ? <img src={file.dataUrl} alt="" /> : <FileText size={18} />}
                   <span title={file.name}>{file.name}</span>
-                  <button type="button" aria-label={`移除 ${file.name}`} disabled={busy || readingFiles || !!pendingRequest} onClick={() => {
+                  <button type="button" aria-label={`移除 ${file.name}`} disabled={busy || readingFiles || draftLocked} onClick={() => {
                     pending.current = undefined;
                     setAttachments(current => current.filter(item => item.id !== file.id));
                     setError("");
@@ -722,7 +735,7 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
                 </li>)}
               </ul>}
               <textarea ref={textarea} aria-label="给当前会话的指令" placeholder={composerPlaceholder} rows={1} maxLength={MAX_DRAFT_LENGTH}
-                readOnly={busy || !!pendingRequest} value={draft} onChange={event => updateDraft(event.target.value)}
+                readOnly={busy || !draftReady || draftLocked} value={draft} onChange={event => updateDraft(event.target.value)}
                 onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
                 onPaste={event => {
                   const files = Array.from(event.clipboardData.files);
@@ -749,8 +762,8 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
                   }} />
                 <div className="chat-composer-start">
                   <button type="button" className="chat-attach" aria-label="添加附件" title={canAttachFiles ? "添加文本、文档或图片" : canAttachImages ? "添加图片或文本文件" : "添加文本文件"}
-                    disabled={!mode || busy || readingFiles || !!pendingRequest} onClick={() => filePicker.current?.click()}><Plus size={18} aria-hidden="true" /></button>
-                  {pendingRequest && !canRetry && <button type="button" className="chat-steer-action"
+                    disabled={!mode || busy || readingFiles || draftLocked} onClick={() => filePicker.current?.click()}><Plus size={18} aria-hidden="true" /></button>
+                  {pendingId && !canRetry && <button type="button" className="chat-steer-action"
                     disabled={!canConnect || busy || receiptChecking} onClick={() => void verifyDelivery()}>{receiptChecking ? "正在核对…" : "核对送达"}</button>}
                   {showSteer && <button type="button" className="chat-steer-action"
                     disabled={!canSend} onClick={() => void sendDraft("steer")}>引导本轮</button>}

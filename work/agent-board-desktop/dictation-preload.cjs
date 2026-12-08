@@ -12,6 +12,11 @@ contextBridge.exposeInMainWorld('lookoutFailureAcknowledgements', {
   mark: (id, at) => ipcRenderer.invoke('lookout:failures-mark', id, at),
 });
 
+contextBridge.exposeInMainWorld('lookoutDrafts', {
+  read: id => ipcRenderer.invoke('lookout:draft-read', id),
+  save: (id, value) => ipcRenderer.invoke('lookout:draft-save', id, value),
+});
+
 contextBridge.exposeInMainWorld('lookoutNotices', {
   read: () => ipcRenderer.invoke('lookout:notices-read'),
   save: value => ipcRenderer.invoke('lookout:notices-save', value),

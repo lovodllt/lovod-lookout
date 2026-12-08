@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { cp, mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { lookoutBuild } from '../agent-board-preview/buildInfo.mjs';
 
 const desktop = fileURLToPath(new URL('.', import.meta.url));
 const root = resolve(desktop, '../..');
@@ -23,6 +24,7 @@ await build({
   format: 'esm',
   target: 'node24',
   bundle: true,
+  define: { 'process.env.LOOKOUT_BUILD': JSON.stringify(lookoutBuild() ?? '') },
   packages: 'external',
   legalComments: 'inline',
   logLevel: 'warning',

@@ -2,6 +2,7 @@
 """Build the computer-side sync bundle from repository source."""
 
 from argparse import ArgumentParser
+from json import loads
 from pathlib import Path
 from subprocess import check_output
 from tempfile import NamedTemporaryFile
@@ -22,7 +23,7 @@ def tracked(repo: Path, folder: str) -> list[Path]:
 def source_files() -> list[Path]:
     backend = [
         path for path in tracked(ROOT, "work/agent-board-preview")
-        if path.parent == BACKEND and (path.suffix == ".ts" or path.name == "statuslineQuotaBridge.mjs")
+        if path.parent == BACKEND and (path.suffix == ".ts" or path.name in {"statuslineQuotaBridge.mjs", "buildInfo.mjs"})
         and not path.name.endswith(".test.ts")
     ]
     if BACKEND / "syncAgent.ts" not in backend:
@@ -53,6 +54,9 @@ def pack(output: Path) -> None:
                 if path.is_symlink() or not path.is_file():
                     raise SystemExit(f"无法打包源码 {path.relative_to(ROOT)}")
                 archive.write(path, ARCHIVE_ROOT / path.relative_to(ROOT))
+            version = loads((ROOT / "work/agent-board-desktop/package.json").read_text())["version"]
+            revision = check_output(["git", "-C", str(ROOT), "rev-parse", "--short=10", "HEAD"], text=True).strip()
+            archive.writestr(str(ARCHIVE_ROOT / BACKEND.relative_to(ROOT) / "lookout-build.txt"), f"{version} · {revision}\n")
         pending.replace(output)
     finally:
         pending.unlink(missing_ok=True)

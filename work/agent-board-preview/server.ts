@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { actionRefusalFor, refusalFor } from '../agent-lookout/src/collector/handler.ts';
 import { createApiSettings, SettingsError } from './apiSettings.ts';
+import { lookoutBuild } from './buildInfo.mjs';
 import { asyncAnswerId, encodeAsyncAnswer, type AsyncPrompt } from './asyncQuestions.ts';
 import { answerCodexQuestion, codexControls, codexQueue, CodexControlError, switchCodexModel, switchCodexServiceTier } from './codexControls.ts';
 import { localCodexAvailable } from './codexRpc.ts';
@@ -36,6 +37,7 @@ const collector = new Worker(new URL(import.meta.url.endsWith('.ts') ? './collec
 const settings = createApiSettings();
 const messages = createSessionMessages();
 const launches = createSessionLaunches();
+const collectorBuild = lookoutBuild();
 const settingsPath = '/api/v2/settings/summarizer';
 let snapshot: Snapshot | undefined;
 let snapshotJson: string | undefined;
@@ -54,7 +56,7 @@ let serial = 0;
 const pending = new Map<number, (value: { status: number; body: unknown }) => void>();
 
 function publishSnapshot() {
-  if (snapshot) snapshotJson = JSON.stringify({ ...snapshot, quotas: compactQuotas(quotas), launchers });
+  if (snapshot) snapshotJson = JSON.stringify({ ...snapshot, collectorBuild, quotas: compactQuotas(quotas), launchers });
 }
 
 async function refreshLaunchers() {

@@ -5,7 +5,7 @@ import { hostname } from 'node:os';
 import { extname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { readSyncSnapshot, snapshotTimesHeader } from './snapshotFetch.mjs';
+import { readSyncSnapshot, snapshotTimesHeader, SyncResponseError, syncFailureMessage } from './snapshotFetch.mjs';
 
 function json(response, status, body) {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -61,7 +61,8 @@ function combine(snapshot, connection, synced) {
     reconnecting: ((reconnecting && item.online) || (recent && item.reconnecting)) || undefined,
     quotas: online && item.online ? item.quotas : undefined,
     launchers: online && item.online ? item.launchers : undefined,
-  })), { ...device, online: true, reconnecting: undefined, stale: undefined, quotas: snapshot.quotas, launchers: snapshot.launchers }];
+  })), { ...device, online: true, reconnecting: undefined, stale: undefined, quotas: snapshot.quotas, launchers: snapshot.launchers,
+    collectorBuild: snapshot.collectorBuild, syncReportOnline: online ? device.online ?? false : undefined }];
   const quotas = Object.assign({}, ...devices.map(item => item.quotas));
   const tasks = [
     ...snapshot.tasks.map(task => ({ ...task, deviceId: device.id, deviceName: device.name, deviceOnline: true })),
@@ -76,7 +77,8 @@ function combine(snapshot, connection, synced) {
     tools.set(tool.id, local ? { ...local, surfaces: [...new Set([...local.surfaces, ...tool.surfaces])] } : tool);
   }
   return { ...snapshot, devices, tasks, tools: [...tools.values()],
-    quotas: Object.keys(quotas).length ? quotas : undefined, syncStatus, syncLastSeen: synced.lastSeen };
+    quotas: Object.keys(quotas).length ? quotas : undefined, syncStatus, syncLastSeen: synced.lastSeen,
+    hubBuild: remote?.hubBuild, syncIssue: synced.issue };
 }
 
 export async function openDesktopBoard(collector, paired, request = fetch, { hub, frontend, requestTimeout = 20_000 } = {}) {
@@ -96,15 +98,15 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
           const { snapshot, etag } = await readSyncSnapshot(headers => request(current.origin + '/api/v2/snapshot', {
             headers, redirect: 'error', signal: deadline.signal,
           }), current.snapshot && current);
-          if (!Array.isArray(snapshot.devices) || !Array.isArray(snapshot.tasks) || !Array.isArray(snapshot.tools)) {
-            throw new Error('Hub response is incomplete');
-          }
+          if (!Array.isArray(snapshot.devices)) throw new SyncResponseError();
           current.snapshot = snapshot;
           current.etag = etag;
           current.lastSeen = Date.now();
           current.status = 'online';
-        } catch {
+          current.issue = undefined;
+        } catch (error) {
           current.status = current.snapshot ? 'reconnecting' : 'offline';
+          current.issue = syncFailureMessage(error);
         } finally {
           deadline.clear();
           current.pending = undefined;

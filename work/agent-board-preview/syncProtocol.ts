@@ -15,7 +15,10 @@ export const TASK_STATUSES: TaskStatus[] = ['needs-you', 'working', 'failed', 'i
 const tools = new Set<ToolId>(['codex', 'claude', 'gemini', 'dsh']);
 const label = (value: unknown, length = 240) => typeof value === 'string' ? value.slice(0, length) : undefined;
 
-export type DeviceStatus = { id: string; name: string; local: boolean; online: boolean; reconnecting?: boolean; stale?: boolean; lastSeen?: number; quotas?: ToolQuotas; launchers?: ToolId[] };
+export type DeviceStatus = {
+  id: string; name: string; local: boolean; online: boolean; reconnecting?: boolean; stale?: boolean; lastSeen?: number;
+  collectorBuild?: string; connectorBuild?: string; awaitingSnapshot?: boolean; quotas?: ToolQuotas; launchers?: ToolId[];
+};
 export type BoardRequest = { path: string; method: 'GET' | 'POST'; body?: string };
 export type BoardReply = { status: number; type: string; body: string };
 
@@ -139,7 +142,8 @@ export function compactSnapshot(raw: unknown): Snapshot {
     questionKey: label(task.questionKey, 180),
   }));
   return {
-    generatedAt: Date.now(), summarizer: source.summarizer?.mode === 'llm' ? { mode: 'llm' } : { mode: 'rules' },
+    generatedAt: Date.now(), collectorBuild: label(source.collectorBuild, 64), connectorBuild: label(source.connectorBuild, 64),
+    summarizer: source.summarizer?.mode === 'llm' ? { mode: 'llm' } : { mode: 'rules' },
     tools: source.tools.filter(tool => tool && tools.has(tool.id)).map(tool => ({
       id: tool.id, name: label(tool.name, 60) ?? tool.id,
       surfaces: Array.isArray(tool.surfaces) ? tool.surfaces.filter(item => typeof item === 'string').slice(0, 12) : [],

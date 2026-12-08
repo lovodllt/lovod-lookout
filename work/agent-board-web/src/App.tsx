@@ -169,7 +169,8 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const readOnly = data?.readOnly === true;
   const syncStatus = data?.syncStatus;
   const syncAge = data?.syncLastSeen ? ` · 最后同步 ${ago(data.syncLastSeen, now)}` : "";
-  const canManageDevices = devices && !readOnly && (!syncStatus || syncStatus === "online");
+  const canSeeDevices = !readOnly && (devices || onConnectionSettings);
+  const syncIssue = data?.syncIssue || snap.error;
   const actualDevice = devices?.some(item => item.id === device) ? device : "all";
   const launchDevices: SyncDevice[] = (devices ?? [{ id: "local", name: "本机", online: !snap.error, local: true, launchers: data?.launchers }])
     .filter(candidate => candidate.online && launchTool && candidate.launchers?.includes(launchTool));
@@ -327,15 +328,15 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
               <Sparkles size={12} />{summaryLabel}
             </span>
           )}
-          <span className={`live${offline || syncStatus === "offline" ? " off" : ""}`} title={snap.error}>
+          <span className={`live${offline || syncStatus === "offline" ? " off" : ""}`} title={syncIssue}>
             {offline ? <><WifiOff size={12} />{onConnectionSettings ? "看板离线" : "后端未连接 · 演示数据"}</>
               : syncStatus === "offline" ? <><WifiOff size={12} />远程同步暂不可用{syncAge}</>
               : syncStatus === "reconnecting" ? <>远程同步重连中{syncAge}</>
               : syncStatus === "connecting" ? "正在连接同步主机"
               : DEMO ? "演示数据" : <><i />{waitingForLaunch ? "正在同步新会话…" : snap.at ? `${ago(snap.at, now)}同步` : "连接中"}</>}
           </span>
-          {canManageDevices && <button className="icon-btn sync-top-entry" type="button" onClick={() => setDevicesOpen(true)} title="设备管理" aria-label="设备管理" aria-haspopup="dialog">
-            <Monitor size={16} /><strong>设备管理</strong><span>{devices.filter(item => item.online).length}/{devices.length}</span>
+          {canSeeDevices && <button className="icon-btn sync-top-entry" type="button" onClick={() => setDevicesOpen(true)} title="设备管理" aria-label="设备管理" aria-haspopup="dialog">
+            <Monitor size={16} /><strong>设备管理</strong>{devices && <span>{devices.filter(item => item.online).length}/{devices.length}</span>}
           </button>}
           {onConnectionSettings && <button type="button" className="icon-btn connection-entry" onClick={onConnectionSettings}
             title="连接设置" aria-label="连接设置" aria-haspopup="dialog">{snap.error ? <WifiOff size={17} /> : <Link2 size={17} />}</button>}
@@ -384,7 +385,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
               openChat={openedLaunch === selected.id}
               parentTask={parentTask} relatedTasks={selectedBranch?.children.map(branch => branch.task) ?? []} onSelectRelated={selectTask}
               readOnly={readOnly || DEMO}
-              connected={!snap.error && (!syncStatus || syncStatus === "online") && selected.deviceOnline !== false} /> : <div className="empty">选择左侧任务查看详情</div>}
+              connected={!snap.error && selected.deviceOnline !== false} /> : <div className="empty">选择左侧任务查看详情</div>}
           </section>
         </main>
       )}
@@ -397,7 +398,8 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
         setPreferences(value);
         setSessionSettingsOpen(false);
       }} />}
-      {devicesOpen && canManageDevices && <SyncDevices devices={devices} now={now} onClose={() => setDevicesOpen(false)} />}
+      {devicesOpen && canSeeDevices && <SyncDevices devices={devices ?? []} now={now} hubBuild={data?.hubBuild} syncIssue={syncIssue}
+        onClose={() => setDevicesOpen(false)} />}
       {launchTool && <NewSession key={launchTool} tool={launchTool} devices={launchDevices}
         preferredDevice={launchDevices.find(item => item.id === actualDevice)?.id ?? launchDevices[0]?.id ?? ""}
         onClose={() => setLaunchTool(undefined)} onStarted={sessionStarted} />}

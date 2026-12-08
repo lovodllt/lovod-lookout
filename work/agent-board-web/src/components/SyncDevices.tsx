@@ -1,24 +1,36 @@
 import { useEffect, useRef, useState } from "react";
 import { Copy, Download, Link2, Monitor, X } from "lucide-react";
-import { createDevicePairing, readSyncInfo, removeSyncDevice } from "../api";
-import { ANDROID, boardDownloadUrl } from "../boardTransport";
-import { ago } from "../format";
+import { createDevicePairing, readSyncInfo, removeSyncDevice, type SyncInfo } from "../api";
+import { ANDROID, boardDownloadUrl, savedSyncAddress } from "../boardTransport";
+import { syncFailureMessage } from "../../../agent-board-desktop/snapshotFetch.mjs";
+import { ago, TOOL_META } from "../format";
 import type { SyncDevice } from "../types";
 
-export function SyncDevices({ devices, now, onClose }: { devices: SyncDevice[]; now: number; onClose: () => void }) {
+declare const __LOOKOUT_BUILD__: string;
+
+export function SyncDevices({ devices, now, hubBuild, syncIssue, onClose }: {
+  devices: SyncDevice[]; now: number; hubBuild?: string; syncIssue?: string; onClose: () => void;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [info, setInfo] = useState<{ url: string; bundle?: string }>();
+  const [info, setInfo] = useState<SyncInfo>();
+  const [probeError, setProbeError] = useState("");
   const [pair, setPair] = useState<{ code: string; expiresAt: number; url: string; existing: string[] }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState("");
   useEffect(() => {
     if (dialog.current && !dialog.current.open) dialog.current.showModal();
+  }, []);
+  useEffect(() => {
     const controller = new AbortController();
-    readSyncInfo(controller.signal).then(setInfo, () => {
-      if (!controller.signal.aborted) setError("暂时无法读取同步入口。");
+    const probe = () => readSyncInfo(controller.signal).then(result => {
+      if (!controller.signal.aborted) { setInfo(result); setProbeError(""); }
+    }, cause => {
+      if (!controller.signal.aborted) setProbeError(syncFailureMessage(cause));
     });
-    return () => controller.abort();
+    void probe();
+    const timer = window.setInterval(probe, 12_000);
+    return () => { window.clearInterval(timer); controller.abort(); };
   }, []);
 
   async function copy(value: string, key: string) {
@@ -37,7 +49,11 @@ export function SyncDevices({ devices, now, onClose }: { devices: SyncDevice[]; 
     finally { setBusy(false); }
   }
 
-  const activePair = pair && pair.expiresAt > now && devices.every(device => pair.existing.includes(device.id)) ? pair : undefined;
+  const visibleDevices = devices.length ? devices : info?.devices ?? [];
+  const address = info?.url ?? (ANDROID ? savedSyncAddress() : "");
+  const issue = syncIssue || probeError;
+  const canPair = !!info && !issue;
+  const activePair = canPair && pair && pair.expiresAt > now && visibleDevices.every(device => pair.existing.includes(device.id)) ? pair : undefined;
   const command = activePair ? `npm --prefix work/agent-board-preview ci\nnpm --prefix work/agent-board-preview run sync:agent -- ${activePair.url} ${activePair.code}` : "";
   return <dialog ref={dialog} className="api-dialog sync-device-dialog" aria-labelledby="sync-device-title" onClose={onClose}>
     <header className="api-dialog-head">
@@ -45,22 +61,34 @@ export function SyncDevices({ devices, now, onClose }: { devices: SyncDevice[]; 
       <button type="button" className="icon-btn" onClick={() => dialog.current?.close()} aria-label="关闭设备管理"><X size={18} /></button>
     </header>
     <div className="sync-device-content">
-      {info?.url && <div className="sync-address">
-        <div><strong>手机访问地址</strong><code>{info.url}</code></div>
-        <button type="button" className="icon-btn" title={copied === "url" ? "已复制" : "复制地址"} aria-label="复制地址" onClick={() => void copy(info.url, "url")}><Copy size={15} /></button>
+      {address && <div className="sync-address">
+        <div><strong>手机访问地址</strong><code>{address}</code></div>
+        <button type="button" className="icon-btn" title={copied === "url" ? "已复制" : "复制地址"} aria-label="复制地址" onClick={() => void copy(address, "url")}><Copy size={15} /></button>
       </div>}
+      <div className="sync-health">
+        <strong>{issue ? "同步异常" : info ? "同步入口可达" : "正在检查同步入口"}</strong>
+        {issue && <p role="status">{issue}</p>}
+        <small>当前界面 {__LOOKOUT_BUILD__ || "未知"} · 同步主机 {hubBuild || info?.hubBuild || "未上报"}</small>
+      </div>
       <ul className="sync-devices">
-        {devices.map(device => <li key={device.id}>
+        {visibleDevices.map(device => <li key={device.id}>
           <span className={`sync-led${device.online ? " on" : ""}`} aria-hidden="true" />
-          <div><strong>{device.name}</strong><small>{device.online ? (device.stale ? "在线 · 数据待刷新" : "在线") : device.reconnecting ? "重连中" : "离线"}{device.local ? " · 同步主机" : ""}{!device.online && device.lastSeen ? ` · 最后在线 ${ago(device.lastSeen, now)}` : ""}</small></div>
-          {!device.local && <button className="sync-unpair" type="button" disabled={busy} onClick={() => void run(() => removeSyncDevice(device.id))}>解除配对</button>}
+          <div>
+            <strong>{device.name}</strong>
+            <small>{device.awaitingSnapshot ? "已连同步主机 · 等待采集数据" : device.syncReportOnline === false ? "本机采集正常 · 同步主机尚未收到上报"
+              : device.online ? (device.stale ? "连接在线 · 采集数据未刷新" : "在线") : device.reconnecting ? "连接重试中" : "未连接同步主机"}
+              {device.local ? " · 同步主机" : ""}{device.lastSeen ? ` · 最近上报 ${ago(device.lastSeen, now)}` : ""}</small>
+            <small>采集器 {device.collectorBuild || "未上报"}{!device.local && ` · 连接器 ${device.connectorBuild || "未上报"}`}</small>
+            {!!device.launchers?.length && <small>可新建会话 {device.launchers.map(tool => TOOL_META[tool]?.name ?? tool).join("、")}</small>}
+          </div>
+          {!device.local && <button className="sync-unpair" type="button" disabled={busy || !canPair} onClick={() => void run(() => removeSyncDevice(device.id))}>解除配对</button>}
         </li>)}
       </ul>
       <div className="sync-pair-actions">
         {info?.bundle && <a className="sync-secondary" href={boardDownloadUrl(info.bundle)}
           target={ANDROID ? "_blank" : undefined} rel={ANDROID ? "noreferrer" : undefined} download={!ANDROID}><Download size={15} />下载电脑端</a>}
-        <button type="button" className="sync-primary" disabled={busy} onClick={() => void run(async () => {
-          setPair({ ...await createDevicePairing(), existing: devices.map(device => device.id) });
+        <button type="button" className="sync-primary" disabled={busy || !canPair} onClick={() => void run(async () => {
+          setPair({ ...await createDevicePairing(), existing: visibleDevices.map(device => device.id) });
         })}>
           <Link2 size={15} />{activePair ? "重新生成配对码" : "生成配对码"}
         </button>

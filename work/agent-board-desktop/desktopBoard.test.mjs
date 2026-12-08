@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { test } from 'node:test';
 import { openDesktopBoard } from './desktopBoard.mjs';
-import { readSyncSnapshot, snapshotTimesHeader } from './snapshotFetch.mjs';
+import { readSyncSnapshot, snapshotTimesHeader, syncFailureMessage } from './snapshotFetch.mjs';
 
 test('desktop serves its bundled UI while the existing local hub keeps handling APIs', async t => {
   const frontend = await mkdtemp(join(tmpdir(), 'lookout-desktop-'));
@@ -39,13 +39,24 @@ test('desktop serves its bundled UI while the existing local hub keeps handling 
 
 test('a conditional snapshot with missing timing data is retried without a validator', async () => {
   const received = [];
-  const snapshot = { generatedAt: 42, devices: [{ id: 'pc', lastSeen: 40 }], tasks: [] };
+  const snapshot = { generatedAt: 42, devices: [{ id: 'pc', lastSeen: 40 }], tasks: [], tools: [] };
   const result = await readSyncSnapshot(async headers => {
     received.push(headers['If-None-Match']);
     return headers['If-None-Match'] ? new Response(null, { status: 304 }) : Response.json(snapshot);
   }, { snapshot: { ...snapshot, generatedAt: 1 }, etag: 'W/"stale"' });
   assert.deepEqual(received, ['W/"stale"', undefined]);
   assert.deepEqual(result, { snapshot, etag: undefined });
+});
+
+test('snapshot diagnostics distinguish transport, access and invalid content', async () => {
+  const cases = [
+    [() => Promise.reject(new TypeError('fetch failed')), /未能读取 HTTPS 响应/],
+    [() => Promise.resolve(new Response(null, { status: 403 })), /拒绝访问.*403/],
+    [() => Promise.resolve(Response.json({ tasks: [] })), /数据格式有误/],
+  ];
+  for (const [request, hint] of cases) {
+    await assert.rejects(readSyncSnapshot(request), error => hint.test(syncFailureMessage(error)));
+  }
 });
 
 test('desktop shows local tasks while connecting and combines them with each remote computer once', async t => {
@@ -126,6 +137,7 @@ test('desktop shows local tasks while connecting and combines them with each rem
   const reconnecting = await snapshot();
   assert.equal(reconnecting.syncStatus, 'reconnecting');
   assert.equal(reconnecting.syncLastSeen, now - 3000);
+  assert.match(reconnecting.syncIssue, /HTTP 503/);
   assert.deepEqual(reconnecting.tasks.map(task => task.deviceOnline), [true, false]);
   assert.equal(reconnecting.tasks[1].deviceReconnecting, true);
   assert.equal(reconnecting.devices[0].reconnecting, true);

@@ -81,6 +81,9 @@ export type Snapshot = {
   readOnly?: boolean;
   syncStatus?: "connecting" | "online" | "reconnecting" | "offline";
   syncLastSeen?: number;
+  syncIssue?: string;
+  hubBuild?: string;
+  collectorBuild?: string;
   devices?: SyncDevice[];
   summarizer: {
     mode: "rules" | "llm"; model?: string; error?: string;
@@ -92,7 +95,11 @@ export type Snapshot = {
   quotas?: ToolQuotas;
   launchers?: ToolId[];
 };
-export type SyncDevice = { id: string; name: string; local: boolean; online: boolean; reconnecting?: boolean; stale?: boolean; lastSeen?: number; quotas?: ToolQuotas; launchers?: ToolId[] };
+export type SyncDevice = {
+  id: string; name: string; local: boolean; online: boolean; reconnecting?: boolean; stale?: boolean; lastSeen?: number;
+  collectorBuild?: string; connectorBuild?: string; syncReportOnline?: boolean; awaitingSnapshot?: boolean;
+  quotas?: ToolQuotas; launchers?: ToolId[];
+};
 export type SessionLaunchOptions = { models: SessionModel[]; cwd: string };
 export type SessionLaunchReceipt = { id: string; state: "starting" | "started" | "rejected" | "unconfirmed"; taskId?: string; detail?: string };
 

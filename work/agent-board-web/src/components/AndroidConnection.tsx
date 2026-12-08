@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Radar, X } from "lucide-react";
 import { boardFetch, parseSyncAddress } from "../boardTransport";
+import { readSyncSnapshot, SyncResponseError, syncFailureMessage } from "../../../agent-board-desktop/snapshotFetch.mjs";
+import type { Snapshot } from "../types";
 
 export function AndroidConnection({ current, onConnect, onClose }: {
   current: string;
@@ -26,15 +28,10 @@ export function AndroidConnection({ current, onConnect, onClose }: {
     setBusy(true);
     try {
       const origin = parseSyncAddress(value);
-      let response: Response;
-      try { response = await boardFetch("/api/v2/snapshot", {}, origin); }
-      catch { throw new Error("连不上看板。请检查 Tailscale 是否已连接，以及同步主机是否在线。"); }
-      if (response.status === 403) throw new Error("同步入口拒绝访问。请使用有权限的 Tailscale 账号。");
-      const candidate = response.ok ? await response.json().catch(() => null) : null;
-      if (!Array.isArray(candidate?.tasks) || !Array.isArray(candidate.tools) || !candidate.summarizer
-        || (!Array.isArray(candidate.devices) && candidate.readOnly !== true)) {
-        throw new Error("这个地址没有返回看板数据。请从电脑的设备管理复制手机访问地址。");
-      }
+      try {
+        const { snapshot } = await readSyncSnapshot<Snapshot>(() => boardFetch("/api/v2/snapshot", {}, origin));
+        if (!snapshot.summarizer || (!Array.isArray(snapshot.devices) && snapshot.readOnly !== true)) throw new SyncResponseError();
+      } catch (cause) { throw new Error(syncFailureMessage(cause)); }
       onConnect(origin);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "暂时无法连接。");

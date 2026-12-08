@@ -6,6 +6,7 @@ import { Duplex } from 'node:stream';
 import { connect } from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
+import { lookoutBuild } from './buildInfo.mjs';
 import {
   boardOrigin, canMigrateSyncUrl, compactSnapshot, DEFAULT_BOARD_ORIGIN, requestTask, syncHeartbeat, syncReconnectDelay,
   SYNC_DEVICE_REMOVED, SYNC_HEARTBEAT_MS, SYNC_PAIRING_REJECTED, SYNC_RECONNECTING_MS,
@@ -39,6 +40,7 @@ if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '1
 const endpoint = new URL(SYNC_SOCKET_PATH, url);
 endpoint.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
 const tailscale = process.env.BOARD_SYNC_TAILSCALE;
+const connectorBuild = lookoutBuild();
 let socket: WebSocket | undefined;
 let child: ChildProcess | undefined;
 let reconnect: ReturnType<typeof setTimeout> | undefined;
@@ -102,6 +104,7 @@ function connectHub() {
   });
   socket = ws;
   let connectedAt: number | undefined;
+  let upgraded = false;
   let errorCode: string | undefined;
   let snapshotTimer: ReturnType<typeof setTimeout> | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
@@ -115,7 +118,7 @@ function connectHub() {
     try {
       const response = await fetch(board + '/api/v2/snapshot', { signal: AbortSignal.timeout(3000) });
       if (response.ok) {
-        const snapshot = compactSnapshot(await response.json());
+        const snapshot = { ...compactSnapshot(await response.json()), connectorBuild };
         if (ws.readyState === WebSocket.OPEN && ws.bufferedAmount === 0) {
           const content = snapshotRefresh ? JSON.stringify({ ...snapshot, generatedAt: undefined }) : undefined;
           if (content !== undefined && content === lastSnapshot) ws.send('{"type":"snapshot-fresh"}');
@@ -132,6 +135,7 @@ function connectHub() {
   ws.on('error', error => { errorCode = (error as NodeJS.ErrnoException).code; });
   ws.on('pong', liveness.pong);
   ws.on('open', () => {
+    upgraded = true;
     ws.send(JSON.stringify({ type: 'hello', id: saved?.id, secret: saved?.secret, code: saved ? undefined : pairCode, name: label,
       snapshotRefresh: true }));
   });
@@ -181,7 +185,8 @@ function connectHub() {
     if (connectedAt !== undefined && Date.now() - connectedAt >= SYNC_RECONNECTING_MS) reconnectAttempts = 0;
     const delay = syncReconnectDelay(reconnectAttempts++);
     const protocolError = code === 1008 && ['Pairing required', 'Invalid device message', 'Invalid hub response'].includes(reason);
-    console.error('同步连接中断，正在重连。', `WebSocket ${code}`, protocolError ? reason : errorCode ?? '', `${(delay / 1000).toFixed(1)}s`);
+    const stage = connectedAt !== undefined ? '同步连接中断' : upgraded ? 'WebSocket 已升级，未收到同步确认' : 'WebSocket 未能升级';
+    console.error(new Date().toISOString(), stage + '，正在重连。', `WebSocket ${code}`, protocolError ? reason : errorCode ?? '', `${(delay / 1000).toFixed(1)}s`);
     reconnect = setTimeout(connectHub, delay);
   });
 }

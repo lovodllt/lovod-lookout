@@ -19,9 +19,11 @@ import {
 } from './syncProtocol.ts';
 import { limitTimeline, parseTimelineBytes } from './timelineBudget.ts';
 import { compactQuotas } from './quotaSnapshot.ts';
+import { lookoutBuild } from './buildInfo.mjs';
 import type { SessionModelDetails, Snapshot, Step, ToolQuotas } from './types.ts';
 
 const gzipSnapshot = promisify(gzip);
+const hubBuild = lookoutBuild();
 const origin = boardOrigin(process.env.BOARD_SYNC_BOARD);
 const port = Number(process.env.BOARD_SYNC_PORT ?? 4781);
 if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('BOARD_SYNC_PORT 无效。');
@@ -102,7 +104,11 @@ function deviceList(): DeviceStatus[] {
     const isOnline = online(id);
     const reconnecting = !isOnline && lastSeen !== undefined && now - lastSeen < SYNC_RECONNECTING_MS;
     const stale = isOnline && !!seen && now - seen.at >= SYNC_ONLINE_MS;
-    return { id, name, local: id === 'local', online: isOnline, lastSeen, stale: stale || undefined, reconnecting: reconnecting || undefined };
+    const link = connections.get(id);
+    return { id, name, local: id === 'local', online: isOnline, lastSeen, stale: stale || undefined, reconnecting: reconnecting || undefined,
+      collectorBuild: seen?.snapshot.collectorBuild, connectorBuild: seen?.snapshot.connectorBuild,
+      awaitingSnapshot: link?.socket.readyState === WebSocket.OPEN && !link.receivedSnapshot || undefined,
+      launchers: isOnline ? seen?.snapshot.launchers : undefined };
   });
 }
 
@@ -142,7 +148,6 @@ function mutation(request: IncomingMessage, incoming: string, header: string, ex
 function aggregate() {
   const devices = deviceList().map(device => ({
     ...device, quotas: device.online ? compactQuotas(observed.get(device.id)?.snapshot.quotas) : undefined,
-    launchers: device.online ? observed.get(device.id)?.snapshot.launchers : undefined,
   }));
   const quotas = devices.reduceRight<ToolQuotas>((merged, device) => Object.assign(merged, device.quotas), {});
   const tools = new Map<string, Snapshot['tools'][number]>();
@@ -167,7 +172,7 @@ function aggregate() {
     if (tool) tool.counts[task.status]++;
   }
   return {
-    generatedAt: Date.now(), devices, tasks, tools: [...tools.values()],
+    generatedAt: Date.now(), hubBuild, devices, tasks, tools: [...tools.values()],
     quotas: Object.keys(quotas).length ? quotas : undefined,
     summarizer: observed.get('local')?.snapshot.summarizer ?? { mode: 'rules' },
   };
@@ -372,7 +377,7 @@ async function serve(request: IncomingMessage, response: ServerResponse, viewHos
       return;
     }
     if (url.pathname === '/api/sync/devices' && request.method === 'GET') {
-      json(response, 200, { devices: deviceList(), url: publicURL?.origin ?? incoming, bundle: bundle ? '/api/sync/download' : undefined }); return;
+      json(response, 200, { hubBuild, devices: deviceList(), url: publicURL?.origin ?? incoming, bundle: bundle ? '/api/sync/download' : undefined }); return;
     }
     if (url.pathname === '/api/sync/download' && request.method === 'GET' && bundle) {
       const size = (await stat(bundle)).size;

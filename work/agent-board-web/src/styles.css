@@ -817,6 +817,8 @@ pre, code { font-family: var(--mono); }
 
 .sync-device-dialog { width: min(530px, calc(100vw - 24px)); }
 .sync-device-content { display: grid; gap: 13px; padding: 14px 17px 17px; }
+.sync-health p { margin: 4px 0; }
+.sync-health small { display: block; margin-top: 3px; color: var(--text-2); }
 .sync-address { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; }
 .sync-address > div { min-width: 0; display: grid; gap: 3px; }
 .sync-address code { color: var(--accent); font-size: 12px; overflow-wrap: anywhere; }

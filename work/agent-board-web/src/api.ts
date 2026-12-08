@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { demoSnapshot, demoTimeline } from "./mock";
 import { ANDROID, boardFetch } from "./boardTransport";
-import { readSyncSnapshot, type SyncSnapshotCache } from "../../agent-board-desktop/snapshotFetch.mjs";
+import { readSyncSnapshot, SyncResponseError, syncFailureMessage, type SyncSnapshotCache } from "../../agent-board-desktop/snapshotFetch.mjs";
 import type { CodexQuestionAnswer, ConversationEntry, MessageAction, SessionLaunchOptions, SessionLaunchReceipt, SessionMessage, SessionMessages, Snapshot, SyncDevice, Timeline, ToolId } from "./types";
 
 export const DEMO = !ANDROID && new URLSearchParams(location.search).has("demo");
@@ -110,8 +110,11 @@ export function useSnapshot(): Live<Snapshot> {
   return usePoll("snapshot", async signal => {
     if (DEMO) return demoSnapshot();
     const result = await readSyncSnapshot<Snapshot>(headers => boardFetch("/api/v2/snapshot", {
-      headers, signal, cache: "no-store",
-    }), cache.current);
+      headers, signal: withTimeout(20_000, signal), cache: "no-store",
+    }), cache.current).catch(error => {
+      signal.throwIfAborted();
+      throw new Error(syncFailureMessage(error));
+    });
     signal.throwIfAborted();
     cache.current = result;
     return result.snapshot;
@@ -206,8 +209,14 @@ export async function startSession(device: string, tool: ToolId, body: { request
   return result as SessionLaunchReceipt;
 }
 
-export const readSyncInfo = (signal?: AbortSignal) =>
-  getJson<{ devices: SyncDevice[]; url: string; bundle?: string }>("/api/sync/devices", signal);
+export type SyncInfo = { devices: SyncDevice[]; url: string; bundle?: string; hubBuild?: string };
+export async function readSyncInfo(signal: AbortSignal): Promise<SyncInfo> {
+  const response = await boardFetch("/api/sync/devices", { signal: withTimeout(8000, signal), cache: "no-store" });
+  if (!response.ok) throw new SyncResponseError(response.status);
+  const info = await response.json().catch(() => null);
+  if (!Array.isArray(info?.devices) || typeof info.url !== "string") throw new SyncResponseError();
+  return info;
+}
 
 async function postSync<T>(path: string) {
   const response = await boardFetch(path, {

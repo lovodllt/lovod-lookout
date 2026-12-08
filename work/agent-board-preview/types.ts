@@ -45,6 +45,8 @@ export type Task = Pick<Activity, 'goal' | 'plan' | 'current' | 'lastMessage' | 
   questionKey?: string;
 };
 export type Snapshot = {
+  collectorBuild?: string;
+  connectorBuild?: string;
   generatedAt: number; summarizer: {
     mode: 'rules' | 'llm'; model?: string; error?: string;
     succeeded?: number; failed?: number;

@@ -6,7 +6,8 @@ import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import * as zlib from 'node:zlib';
-import { activeLinuxLocks } from './codexWriterLocks.ts';
+import type { Session } from '../agent-lookout/src/core/sessions/session.ts';
+import { activeLinuxLocks, settleLinuxSessionLocks } from './linuxSessionLocks.ts';
 import { decodeDshTail } from './logs.ts';
 import { createSummarizer, DEFAULT_SUMMARY_TIMEOUT_MS, readSummarizerConfig } from './summarizer.ts';
 import { DAY_MS, detailSessionIds, HISTORY_AVAILABLE_MS, sessionShowsToolInUse, sessionUpdatedAt, visibleSession } from './sessionVisibility.ts';
@@ -175,4 +176,26 @@ test('the Linux lock table distinguishes devices and ignores processes that are 
     '69: OFDLCK ADVISORY  WRITE -1 00:10a:70819149 0 EOF',
   ].join('\n');
   assert.deepEqual([...activeLinuxLocks(table)], ['66306:70819149', '1048586:70819149']);
+});
+
+test('a released Antigravity presence lock closes a stale working session', { skip: process.platform !== 'linux' }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'lookout-agy-presence-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const id = '11111111-2222-3333-4444-555555555555';
+  await writeFile(join(directory, id + '.lock'), '');
+  const session: Session = {
+    id: 'antigravity-cli:' + id, source: 'antigravity-cli', surface: 'unknown',
+    name: 'Fixture', cwd: null, project: null, links: {}, stale: false,
+    status: 'working', startedAt: 1000, statusSince: 1000, lastWriteAt: 2000,
+  };
+  const fresh = { ...session, lastWriteAt: 9500 };
+  const noLock = { ...session, id: 'antigravity-cli:66666666-7777-8888-9999-aaaaaaaaaaaa' };
+  const [closed, open, unknown] = await settleLinuxSessionLocks(
+    [session, fresh, noLock], { codex: directory, antigravity: directory }, 10_000,
+  );
+  assert.equal(closed.status, 'finished');
+  assert.equal(closed.alive, false);
+  assert.equal(closed.statusSince, 2000);
+  assert.equal(open, fresh);
+  assert.equal(unknown, noLock);
 });

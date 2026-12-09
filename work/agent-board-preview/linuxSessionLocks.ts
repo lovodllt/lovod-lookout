@@ -2,6 +2,10 @@ import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { threadIdOfLock } from '../agent-lookout/src/collector/adapters/codex/writerLocks.ts';
 import type { Session } from '../agent-lookout/src/core/sessions/session.ts';
+import { WRITE_TIME_STEP_MS } from '../agent-lookout/src/core/time.ts';
+
+type LockDirectories = { codex: string; antigravity: string };
+const conversationId = /^antigravity-cli:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
 
 export function activeLinuxLocks(text: string): Set<string> {
   const locks = new Set<string>();
@@ -17,17 +21,30 @@ export function activeLinuxLocks(text: string): Set<string> {
   return locks;
 }
 
-export async function settleCodexWriterLocks(sessions: Session[], directory: string): Promise<Session[]> {
+function sessionLockPath(session: Session, directories: LockDirectories, now: number): string | undefined {
+  if (session.source === 'codex' && session.surface === 'terminal' && session.status === 'working' && session.alive !== true) {
+    const name = session.id.slice('codex:'.length) + '.lock';
+    if (threadIdOfLock(name)) return join(directories.codex, name);
+  }
+  if (session.source === 'antigravity-cli' && (session.status === 'working' || session.status === 'needs-you')) {
+    const id = conversationId.exec(session.id)?.[1];
+    // Let a newly opened session finish acquiring its presence lock.
+    if (id && session.lastWriteAt !== null && now - session.lastWriteAt > WRITE_TIME_STEP_MS) {
+      return join(directories.antigravity, id + '.lock');
+    }
+  }
+}
+
+export async function settleLinuxSessionLocks(sessions: Session[], directories: LockDirectories, now = Date.now()): Promise<Session[]> {
   if (process.platform !== 'linux') return sessions;
   const files = await Promise.all(sessions.map(async session => {
-    if (session.source !== 'codex' || session.surface !== 'terminal' || session.status !== 'working' || session.alive === true) return;
-    const name = session.id.slice('codex:'.length) + '.lock';
-    if (!threadIdOfLock(name)) return;
-    const info = await lstat(join(directory, name), { bigint: true }).catch(() => undefined);
+    const path = sessionLockPath(session, directories, now);
+    if (!path) return;
+    const info = await lstat(path, { bigint: true }).catch(() => undefined);
     if (info?.isFile()) return `${info.dev}:${info.ino}`;
   }));
   if (!files.some(Boolean)) return sessions;
-  // Read the kernel's lock table without opening or taking any of Codex's locks.
+  // These lock files can remain after exit. Read the kernel table without opening them.
   const table = await readFile('/proc/locks', 'utf8').catch(() => undefined);
   if (table === undefined) return sessions;
   const held = activeLinuxLocks(table);

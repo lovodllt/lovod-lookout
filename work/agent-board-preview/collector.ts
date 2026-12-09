@@ -2,7 +2,7 @@ import { parentPort } from 'node:worker_threads';
 import { homedir } from 'node:os';
 import { relative, resolve } from 'node:path';
 import { createAntigravityAppAdapter } from '../agent-lookout/src/collector/adapters/antigravity/app/index.ts';
-import { createAntigravityAdapter } from '../agent-lookout/src/collector/adapters/antigravity/cli/index.ts';
+import { ANTIGRAVITY_HOME_ENV, DEFAULT_HOME as ANTIGRAVITY_CLI_HOME, createAntigravityAdapter } from '../agent-lookout/src/collector/adapters/antigravity/cli/index.ts';
 import { createClaudeCodeAdapter } from '../agent-lookout/src/collector/adapters/claude-code/index.ts';
 import { CODEX_HOME_ENV, CODEX_OWN_HOME_ENV, createCodexAdapter } from '../agent-lookout/src/collector/adapters/codex/index.ts';
 import { WRITER_LOCK_DIR } from '../agent-lookout/src/collector/adapters/codex/writerLocks.ts';
@@ -13,9 +13,9 @@ import { createHistoryStore } from '../agent-lookout/src/collector/historyStore.
 import { createPoller } from '../agent-lookout/src/collector/poller.ts';
 import type { Session } from '../agent-lookout/src/core/sessions/session.ts';
 import { rulesHeadline } from './activities.ts';
-import { settleCodexWriterLocks } from './codexWriterLocks.ts';
 import { CONVERSATION_PAGE_USERS, conversationPage } from './conversationHistory.ts';
 import { markdownImagePaths, readMarkdownImage } from './conversationImages.ts';
+import { settleLinuxSessionLocks } from './linuxSessionLocks.ts';
 import { createLogReader } from './logs.ts';
 import type { MessageEvents } from './sessionMessages.ts';
 import { isTurnEnd, resolveTaskStatus, timelineForStatus } from './sessionStatus.ts';
@@ -29,7 +29,10 @@ import { newStats, type Activity, type BoardSession, type Snapshot, type Task, t
 
 const env = { ...process.env, AGENT_LOOKOUT_CLAUDE_FEED: 'off', AGENT_LOOKOUT_WAITING_TEXT: 'off', AGENT_LOOKOUT_LAST_MESSAGE: 'off', AGENT_LOOKOUT_ANSWER: 'off', AGENT_LOOKOUT_STOP: 'off' };
 const logs = createLogReader(env);
-const codexLocks = resolve(env[CODEX_HOME_ENV]?.trim() || env[CODEX_OWN_HOME_ENV]?.trim() || resolve(homedir(), '.codex'), WRITER_LOCK_DIR);
+const lockDirectories = {
+  codex: resolve(env[CODEX_HOME_ENV]?.trim() || env[CODEX_OWN_HOME_ENV]?.trim() || resolve(homedir(), '.codex'), WRITER_LOCK_DIR),
+  antigravity: resolve(env[ANTIGRAVITY_HOME_ENV]?.trim() || resolve(homedir(), ...ANTIGRAVITY_CLI_HOME), 'presence'),
+};
 const claude = createClaudeCodeAdapter({ env });
 let summarizer = createSummarizer(await readSummarizerConfig());
 const poller = createPoller({ adapters: [
@@ -99,7 +102,7 @@ function asTask(session: BoardSession, parsed?: Activity): Task {
 async function refresh() {
   try {
     const [{ sessions: observedSessions }, installed] = await Promise.all([poller.pollOnce(), detectedTools()]);
-    const discovered = await settleCodexWriterLocks(await logs.supplement(observedSessions), codexLocks);
+    const discovered = await settleLinuxSessionLocks(await logs.supplement(observedSessions), lockDirectories);
     const now = Date.now();
     const detected = new Set(installed.keys());
     for (const session of discovered) {

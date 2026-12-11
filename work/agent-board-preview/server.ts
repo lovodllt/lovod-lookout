@@ -22,7 +22,8 @@ import { geminiRenewalLeadMs, geminiSubscriptionDue, readAntigravityQuota, refre
 import { compactQuotas } from './quotaSnapshot.ts';
 import { antigravityLaunchModels, createSessionLaunches, SessionLaunchError } from './sessionLaunches.ts';
 import { readModelSelection } from './sessionModel.ts';
-import { SESSION_LAUNCH_BODY_LIMIT, SESSION_LAUNCH_HEADER, sessionLaunchRoute } from './syncProtocol.ts';
+import { createSessionMeta, readSessionPatch, sessionMetaId } from './sessionMeta.ts';
+import { SESSION_LAUNCH_BODY_LIMIT, SESSION_LAUNCH_HEADER, sessionLaunchRoute, SyncError } from './syncProtocol.ts';
 import type { Activity, SessionModelDetails, Snapshot, SubscriptionQuota, Task, ToolId, ToolQuotas } from './types.ts';
 
 const dist = fileURLToPath(new URL('../agent-board-web/dist', import.meta.url));
@@ -39,6 +40,7 @@ const settings = createApiSettings();
 const messages = createSessionMessages();
 const savedImages = chatImageArchive();
 const launches = createSessionLaunches();
+const sessionMeta = createSessionMeta(process.env.BOARD_INTERVENTION_DB);
 const collectorBuild = lookoutBuild();
 const settingsPath = '/api/v2/settings/summarizer';
 let snapshot: Snapshot | undefined;
@@ -58,7 +60,9 @@ let serial = 0;
 const pending = new Map<number, (value: { status: number; body: unknown }) => void>();
 
 function publishSnapshot() {
-  if (snapshot) snapshotJson = JSON.stringify({ ...snapshot, collectorBuild, quotas: compactQuotas(quotas), launchers });
+  if (snapshot) snapshotJson = JSON.stringify({
+    ...snapshot, ...sessionMeta.snapshot(snapshot.tasks, 'local|'), collectorBuild, quotas: compactQuotas(quotas), launchers,
+  });
 }
 
 async function refreshLaunchers() {
@@ -400,6 +404,16 @@ const server = createServer(async (request, response) => {
       await apiSettings(request, response, operation);
       return;
     }
+    const metaId = sessionMetaId(url);
+    if (metaId !== undefined) {
+      const patch = await readSessionPatch(request, 'http://' + request.headers.host);
+      await initial;
+      if (!snapshot?.tasks.some(task => task.id === metaId)) throw new SyncError(404, '当前看板已找不到这条会话。');
+      const meta = sessionMeta.save('local|' + metaId, patch);
+      publishSnapshot();
+      json(response, 200, { meta });
+      return;
+    }
     const messageMatch = /^\/api\/v2\/tasks\/([^/]+)\/messages$/.exec(url.pathname);
     if (messageMatch) {
       let id: string;
@@ -417,6 +431,7 @@ const server = createServer(async (request, response) => {
     }
     if (url.pathname === '/api/v2/snapshot') {
       await initial;
+      if (sessionMeta.changed()) publishSnapshot();
       if (!snapshotJson) { json(response, 500, { error: '会话采集尚未就绪' }); return; }
       json(response, 200, snapshotJson, true);
       return;
@@ -435,7 +450,7 @@ const server = createServer(async (request, response) => {
     if (path === '/api' || path.startsWith('/api/')) { json(response, 404, { error: 'not-found' }); return; }
     await staticPage(response, path);
   } catch (error) {
-    if (!response.headersSent && (error instanceof SettingsError || error instanceof SessionMessageError || error instanceof CodexControlError || error instanceof SessionLaunchError)) json(response, error.status, { error: error.message });
+    if (!response.headersSent && (error instanceof SettingsError || error instanceof SessionMessageError || error instanceof CodexControlError || error instanceof SessionLaunchError || error instanceof SyncError)) json(response, error.status, { error: error.message });
     else if (!response.headersSent) json(response, 500, { error: '读取请求失败' });
     else response.end();
   }

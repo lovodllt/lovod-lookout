@@ -38,13 +38,16 @@ export type Activity = {
   asyncQuestions?: AsyncPrompt[];
   depth: 'full' | 'partial' | 'session-only'; truncated: boolean;
 };
+export type SessionMeta = { pinned?: boolean; archived?: boolean; alias?: string; tags?: string[]; updatedAt: number };
 export type Task = Pick<Activity, 'goal' | 'plan' | 'current' | 'lastMessage' | 'turn' | 'stats' | 'files' | 'tokens' | 'depth'> & {
   id: string; sessionId?: string; attachedTo?: string; tool: ToolId; surface: string; title: string; project?: string; cwd?: string; status: TaskStatus;
   statusSince?: number; statusBasis?: string; waiting?: Waiting; headline: string; headlineSource: 'llm' | 'rules'; stage?: TaskStage; updatedAt: number;
   turnOutcome?: Activity['outcome'];
   questionKey?: string;
+  meta?: SessionMeta;
 };
 export type Snapshot = {
+  capabilities?: { sessionMeta?: boolean };
   collectorBuild?: string;
   connectorBuild?: string;
   generatedAt: number; summarizer: {

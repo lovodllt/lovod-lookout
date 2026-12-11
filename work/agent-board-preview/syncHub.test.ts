@@ -46,7 +46,7 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
       ...process.env, BOARD_SYNC_BOARD: 'http://127.0.0.1:' + boardPort, BOARD_SYNC_PORT: String(hubPort),
       BOARD_SYNC_VIEW_PORT: String(viewPort), BOARD_SYNC_URL: 'https://lovod-lookout.example.test',
       BOARD_SYNC_ALIASES: 'https://lookout-legacy.example.test:8443', BOARD_SYNC_OWNER: 'owner@example.test',
-      BOARD_SYNC_STATE: join(scratch, 'devices.json'), BOARD_SYNC_BUNDLE: '',
+      BOARD_SYNC_STATE: join(scratch, 'devices.json'), BOARD_SYNC_BUNDLE: '', BOARD_SESSION_META_DB: '',
     },
     stdio: ['ignore', 'ignore', 'pipe'],
     windowsHide: true,
@@ -174,6 +174,28 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
     assert.equal((await publicSnapshot.json()).readOnly, true);
     const denied = await requestWithHost('/api/v2/snapshot', { Host: 'lookout-legacy.example.test:8443', 'If-None-Match': revision });
     assert.equal(denied.status, 403);
+    assert.equal(before.capabilities.sessionMeta, true);
+    const metaPath = '/api/v2/tasks/' + encodeURIComponent(remoteId) + '/meta';
+    const edit = (origin: string) => request(origin, metaPath, { method: 'PATCH', headers: {
+      Origin: origin, 'Content-Type': 'application/json', 'X-Agent-Lookout-Action': 'board-session-meta',
+    }, body: JSON.stringify({ pinned: true, alias: '私人备注' }) });
+    assert.equal((await edit(view)).status, 405);
+    const saved = await edit(hub);
+    assert.equal(saved.status, 200);
+    const { meta } = await saved.json();
+    assert.equal(meta.alias, '私人备注');
+    const changed = await request(hub, '/api/v2/snapshot', { headers: { 'If-None-Match': revision } });
+    assert.equal(changed.status, 200);
+    const editedRevision = changed.headers.get('etag');
+    assert.ok(editedRevision);
+    assert.notEqual(editedRevision, revision);
+    const edited = await changed.json();
+    assert.deepEqual(edited.tasks.find((entry: { id: string }) => entry.id === remoteId).meta, meta);
+    assert.ok(!edited.tasks.find((entry: { id: string }) => entry.id === 'local|' + task.id).meta);
+    const redacted = await (await request(view, '/api/v2/snapshot')).json();
+    assert.ok(!redacted.capabilities?.sessionMeta);
+    assert.ok(redacted.tasks.every((entry: { meta?: unknown }) => !entry.meta));
+
     const launchPath = '/api/v2/session-launch/' + registeredId + '/codex';
     const launchModels = await request(hub, launchPath);
     assert.equal(launchModels.status, 200);
@@ -212,9 +234,9 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
     assert.ok(device.lastSeen);
     assert.equal(cached.deviceReconnecting, true);
     assert.equal(cached.deviceOnline, false);
-    const stateChanged = await request(hub, '/api/v2/snapshot', { headers: { 'If-None-Match': revision } });
+    const stateChanged = await request(hub, '/api/v2/snapshot', { headers: { 'If-None-Match': editedRevision } });
     assert.equal(stateChanged.status, 200);
-    assert.notEqual(stateChanged.headers.get('etag'), revision);
+    assert.notEqual(stateChanged.headers.get('etag'), editedRevision);
     await stateChanged.text();
     assert.equal((await request(hub, '/api/v2/tasks/' + encodeURIComponent(remoteId) + '/timeline')).status, 503);
 

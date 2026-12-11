@@ -19,6 +19,7 @@ import {
 } from './syncProtocol.ts';
 import { limitTimeline, parseTimelineBytes } from './timelineBudget.ts';
 import { compactQuotas } from './quotaSnapshot.ts';
+import { createSessionMeta, readSessionPatch, sessionMetaId } from './sessionMeta.ts';
 import { lookoutBuild } from './buildInfo.mjs';
 import type { SessionModelDetails, Snapshot, Step, ToolQuotas } from './types.ts';
 
@@ -46,6 +47,7 @@ const privateAddresses = [
 ];
 const hostName = process.env.BOARD_SYNC_NAME?.trim() || hostname();
 const storage = process.env.BOARD_SYNC_STATE || fileURLToPath(new URL('../../logs/sync-devices.json', import.meta.url));
+const sessionMeta = createSessionMeta(storage);
 const bundle = process.env.BOARD_SYNC_BUNDLE;
 const pairTTL = 10 * 60_000;
 const devicePattern = /^[\da-f-]{36}$/;
@@ -180,7 +182,8 @@ function aggregate() {
 
 async function serveSnapshot(request: IncomingMessage, response: ServerResponse, readOnly: boolean) {
   const aggregateData = aggregate();
-  const snapshot = readOnly ? { ...aggregateData, readOnly: true } : aggregateData;
+  const snapshot = readOnly ? { ...aggregateData, readOnly: true }
+    : { ...aggregateData, ...sessionMeta.snapshot(aggregateData.tasks) };
   response.setHeader('Vary', 'Accept-Encoding');
   const times = JSON.stringify([snapshot.generatedAt, ...snapshot.devices.map(device => device.lastSeen ?? null)]);
   if (times.length <= 4096) {
@@ -404,6 +407,14 @@ async function serve(request: IncomingMessage, response: ServerResponse, viewHos
       observed.delete(remove[1]);
       connections.get(remove[1])?.socket.close(1008, SYNC_DEVICE_REMOVED);
       json(response, 200, { devices: deviceList() }); return;
+    }
+    const metaId = sessionMetaId(url);
+    if (metaId !== undefined) {
+      const patch = await readSessionPatch(request, incoming);
+      const { device, native } = splitId(metaId);
+      if (!observed.get(device)?.snapshot.tasks.some(task => task.id === native)) throw new SyncError(404, '设备上找不到这条会话。');
+      json(response, 200, { meta: sessionMeta.save(device + '|' + native, patch) });
+      return;
     }
     if (await forwardSessionLaunch(request, response, url, incoming)) return;
     if (await forwardTask(request, response, url, incoming, false)) return;

@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { detailReader, pollDelay } from "./logic/poll";
 import { demoSnapshot, demoTimeline } from "./mock";
 import { ANDROID, boardFetch } from "./boardTransport";
-import { readSyncSnapshot, SyncResponseError, syncFailureMessage, type SyncSnapshotCache } from "../../agent-board-desktop/snapshotFetch.mjs";
+import { readSyncSnapshot, SyncResponseError, type SyncSnapshotCache } from "../../agent-board-desktop/snapshotFetch.mjs";
 import type { CodexQuestionAnswer, ConversationEntry, MessageAction, SessionLaunchOptions, SessionLaunchReceipt, SessionMessage, SessionMessages, Snapshot, SyncDevice, Timeline, ToolId } from "./types";
 
 export const DEMO = !ANDROID && new URLSearchParams(location.search).has("demo");
@@ -57,55 +58,63 @@ async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   return (await r.json()) as T;
 }
 
-export type Live<T> = { data?: T; error?: string; loading: boolean; at?: number };
+export type Live<T> = { data?: T; error?: string; loading: boolean; at?: number; retry?: () => void };
 
-function usePoll<T>(key: string | null, load: (signal: AbortSignal) => Promise<T>, interval = POLL_MS, visibleOnly = false): Live<T> {
-  const [state, setState] = useState<Live<T>>({ loading: true });
+function usePoll<T>(key: string | null, load: (signal: AbortSignal) => Promise<T>, interval = POLL_MS) {
+  const [state, setState] = useState<Live<T> & { key?: string }>({ loading: true });
   const loadRef = useRef(load);
   loadRef.current = load;
   const intervalRef = useRef(interval);
   intervalRef.current = interval;
+  const retryRef = useRef<() => void>(undefined);
+  const retry = useCallback(() => retryRef.current?.(), []);
 
   useEffect(() => {
     if (key == null) { setState({ loading: false }); return; }
-    let stop = false;
     let timer: number | undefined;
-    let ctrl: AbortController | undefined;
-    setState((s) => ({ ...s, loading: true, data: undefined }));
-    const canPoll = () => !stop && (!visibleOnly || !document.hidden);
+    let active: AbortController | undefined;
+    let failures = 0;
     const tick = async () => {
-      if (!canPoll()) return;
+      if (document.hidden || active) return;
       const request = new AbortController();
-      ctrl = request;
+      active = request;
       try {
         const data = await loadRef.current(request.signal);
-        if (canPoll() && ctrl === request) setState({ data, loading: false, at: Date.now() });
+        if (request.signal.aborted) return;
+        failures = 0;
+        setState({ key, data, loading: false, at: Date.now() });
       } catch (e) {
-        if (canPoll() && ctrl === request && !(e instanceof DOMException && e.name === "AbortError")) {
-          setState((s) => ({ ...s, loading: false, error: e instanceof Error ? e.message : String(e) }));
-        }
+        if (request.signal.aborted) return;
+        failures++;
+        setState(s => ({ ...(s.key === key ? s : {}), key, loading: false, error: e instanceof Error ? e.message : String(e) }));
       }
-      if (canPoll() && ctrl === request) timer = window.setTimeout(tick, document.hidden ? POLL_MS * 4 : intervalRef.current);
+      active = undefined;
+      timer = window.setTimeout(tick, pollDelay(intervalRef.current, failures));
     };
-    const onVisibility = () => {
+    const pause = () => {
       window.clearTimeout(timer);
-      ctrl?.abort();
-      ctrl = undefined;
-      void tick();
+      active?.abort();
+      active = undefined;
     };
-    if (visibleOnly) document.addEventListener("visibilitychange", onVisibility);
-    tick();
+    const refresh = () => {
+      pause();
+      if (!document.hidden) void tick();
+    };
+    retryRef.current = refresh;
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("online", refresh);
+    void tick();
     return () => {
-      stop = true;
-      ctrl?.abort();
-      window.clearTimeout(timer);
-      if (visibleOnly) document.removeEventListener("visibilitychange", onVisibility);
+      pause();
+      retryRef.current = undefined;
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("online", refresh);
     };
-  }, [key, visibleOnly]);
-  return state;
+  }, [key]);
+  return { ...(state.key === key ? state : { loading: !!key, data: undefined, error: undefined, at: undefined }), retry };
 }
 
-export function useSnapshot(): Live<Snapshot> {
+export function useSnapshot() {
   const cache = useRef<SyncSnapshotCache<Snapshot>>(undefined);
   return usePoll("snapshot", async signal => {
     if (DEMO) return demoSnapshot();
@@ -113,26 +122,29 @@ export function useSnapshot(): Live<Snapshot> {
       headers, signal: withTimeout(20_000, signal), cache: "no-store",
     }), cache.current).catch(error => {
       signal.throwIfAborted();
-      throw new Error(syncFailureMessage(error));
+      if (error instanceof SyncResponseError) throw error;
+      throw new Error(error instanceof DOMException && error.name === "TimeoutError" ? "读取看板超时。" : "请检查网络和看板服务是否在线。");
     });
     signal.throwIfAborted();
     cache.current = result;
     return result.snapshot;
-  }, POLL_MS, ANDROID);
+  });
 }
 
 export function useTimeline(id: string | null, maxBytes: number): Live<Timeline> {
+  const read = useMemo(() => detailReader<Timeline>(boardFetch), []);
   return usePoll(id ? `${id}:${maxBytes}` : null, async (signal) =>
-    DEMO || id!.includes(":demo-")
+    DEMO
       ? demoTimeline(id!)
-      : { ...await getJson<Timeline>(`/api/v2/tasks/${encodeURIComponent(id!)}/timeline?maxBytes=${maxBytes}`, signal), id: id! });
+      : { ...await read(`/api/v2/tasks/${encodeURIComponent(id!)}/timeline?maxBytes=${maxBytes}`, withTimeout(15_000, signal)), id: id! });
 }
 
 const messagesUrl = (id: string) => `/api/v2/tasks/${encodeURIComponent(id)}/messages`;
 
 export function useSessionMessages(id: string | null, limit: number, active: boolean) {
+  const read = useMemo(() => detailReader<SessionMessages>(boardFetch), []);
   return usePoll<SessionMessages>(id ? `${id}:${limit}` : null, async (signal) => {
-    if (DEMO || id!.includes(":demo-")) {
+    if (DEMO) {
       const conversation = demoTimeline(id!).steps.flatMap(step => {
         if ((step.kind !== "user" && step.kind !== "message") || !step.text) return [];
         const entry: ConversationEntry = { id: step.id, role: step.kind === "user" ? "user" : "assistant", text: step.text, at: step.at };
@@ -140,7 +152,7 @@ export function useSessionMessages(id: string | null, limit: number, active: boo
       }).sort((a, b) => a.at - b.at);
       return { messages: [], conversation, reason: "演示会话仅支持查看。" };
     }
-    return getJson<SessionMessages>(messagesUrl(id!) + "?" + new URLSearchParams({ limit: String(limit) }), withTimeout(11_000, signal));
+    return read(messagesUrl(id!) + "?" + new URLSearchParams({ limit: String(limit) }), withTimeout(11_000, signal));
   }, active ? 1500 : POLL_MS);
 }
 

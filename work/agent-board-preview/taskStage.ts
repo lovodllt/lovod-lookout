@@ -4,7 +4,7 @@ import { SUMMARY_PROGRESS_LENGTH, SUMMARY_TASK_LENGTH, summarySentence, summaryT
 
 type Phase = 'test' | 'train' | 'build' | 'edit' | 'search' | 'other';
 const stageLabels: Partial<Record<Phase, string>> = { test: '运行测试', train: '训练模型', build: '构建项目' };
-const noise = /^(?:运行程序：Shell|运行脚本：\w+ (?:脚本|内联脚本)|检查运行进程|检查监听与连接|查看后台命令输出|安排计划任务)/;
+const noise = /^(?:设置运行环境|运行脚本：\w+ (?:脚本|内联脚本)|检查运行进程|检查监听与连接|查看后台命令输出|安排计划任务)/;
 const substantiveKinds = ['command', 'edit', 'search', 'read', 'agent', 'tool'];
 
 function reportedTask(steps: Step[]): string | undefined {
@@ -98,7 +98,7 @@ export function rulesStage(status: TaskStatus, activity?: Activity, waiting?: Wa
   if (!planTask && !action && !waitingStage && !reported) return;
   const task = summaryText(planTask ?? (waitingStage ? '等待' + waitingStage + '结果' : stageLabels[phase] ?? reported ?? action?.title), SUMMARY_TASK_LENGTH);
   const label = action && (planTask || stageLabels[phase]) && action.title !== task ? action.title : undefined;
-  const state = action?.state === 'running' ? '已启动' : action?.state === 'failed' ? '最近一次操作失败' : action ? '最近完成的动作' : undefined;
+  const state = action?.state === 'running' ? '已启动' : action?.state === 'failed' ? '最近一次操作失败' : undefined;
   const progress = summaryText([planProgress, waitingStage ? line : label ?? (planTask ? undefined : state), progressEvidence].filter(Boolean).join(' · '), SUMMARY_PROGRESS_LENGTH)
     ?? (reported ? summarySentence(activity.lastMessage?.text) : undefined);
   return { task, progress, at: waitingStage ? latest : action?.at ?? planStep?.at ?? (reported ? latest : undefined), source: 'rules' };

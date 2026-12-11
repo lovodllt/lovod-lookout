@@ -182,7 +182,7 @@ function activity(depth: Activity['depth'], truncated: boolean, userLimit: numbe
     settleOpen('pending');
     const elapsed = measured ?? (turn ? Math.max(0, at - turn.startedAt) : undefined);
     const key = `turn:${turnId ?? at}:end`;
-    entries.set(key, { step: { id: key, kind: 'turn', title: state === 'aborted' ? '本轮已中断' : state === 'failed' ? '本轮失败' : '本轮处理完成', at, state: state === 'done' ? 'done' : 'failed', turnId, durationMs: elapsed, detail: [reason, elapsed === undefined ? undefined : durationLabel(elapsed)].filter(Boolean).join(' · ') || undefined } });
+    entries.set(key, { step: { id: key, kind: 'turn', title: state === 'aborted' ? '本轮已中断' : state === 'failed' ? '本轮失败' : '本轮处理完成', at, state: state === 'done' ? 'done' : 'failed', turnId, durationMs: elapsed, detail: reason } });
   }
 
   function updatePlan(id: string, at: number, raw: unknown, explanation?: unknown) {
@@ -234,7 +234,6 @@ function activity(depth: Activity['depth'], truncated: boolean, userLimit: numbe
         background.delete(action.pollId);
       }
     }
-    if (step.kind === 'wait') step.durationMs ??= action?.requestedMs;
   }
 
   function setTokens(raw: unknown, context?: { used: unknown; window: unknown }) {
@@ -259,10 +258,9 @@ function activity(depth: Activity['depth'], truncated: boolean, userLimit: numbe
     let waiting: Waiting | undefined;
     const steps: Step[] = [];
     for (const { step, action, failureCount } of [...entries.values()].sort((left, right) => left.step.at - right.step.at)) {
+      if (step.durationMs !== undefined && (!Number.isFinite(step.durationMs) || step.durationMs < 1)) delete step.durationMs;
       if (step.command || step.kind === 'command') {
-        step.detail = [step.exitCode === undefined ? undefined : `退出码 ${step.exitCode}`, failureCount ? `${failureCount} 个测试失败` : undefined, step.durationMs === undefined ? undefined : durationLabel(step.durationMs), step.detail].filter(Boolean).join(' · ') || undefined;
-      } else if (step.durationMs !== undefined && action && step.kind !== 'wait') {
-        step.detail ??= durationLabel(step.durationMs);
+        step.detail = [step.exitCode ? `退出码 ${step.exitCode}` : undefined, failureCount ? `${failureCount} 个测试失败` : undefined, step.detail].filter(Boolean).join(' · ') || undefined;
       }
       if (step.turnId === turnId) {
         if (step.state === 'running') {
@@ -284,7 +282,7 @@ function activity(depth: Activity['depth'], truncated: boolean, userLimit: numbe
       const previous = steps.at(-1);
       if (step.kind === 'wait' && previous?.kind === 'wait' && step.turnId === previous.turnId && previous.title.replace(/ · ×.*$/, '') === step.title) {
         previous.count = (previous.count ?? 1) + 1;
-        previous.durationMs = (previous.durationMs ?? 0) + (step.durationMs ?? 0) || undefined;
+        previous.durationMs = previous.durationMs && step.durationMs ? previous.durationMs + step.durationMs : undefined;
         previous.state = step.state === 'running' ? 'running' : previous.state === 'failed' || step.state === 'failed' ? 'failed' : step.state;
         previous.title = `${step.title} · ×${previous.count}${previous.durationMs === undefined ? '' : ` · 共 ${durationLabel(previous.durationMs)}`}`;
         previous.output = step.output ?? previous.output;
@@ -789,21 +787,23 @@ export function rulesHeadline(status: TaskStatus, activity?: Activity, waiting?:
   if (!activity || activity.depth === 'session-only') return `${labels[status]}（该工具暂无执行细节）`;
   if (activity.current && status === 'working') {
     const current = activity.current;
+    if (current.title === '类型检查 tsc') return '正在用 tsc 检查类型';
     if (current.kind === 'edit' && (current.paths?.length ?? 0) > 1) return headline(`正在修改 ${current.paths!.length} 个文件：${current.paths![0].split('/').at(-1)} 等`);
     return headline(`正在${current.title}`);
   }
   const active = activity.plan?.findIndex(step => step.status === 'active') ?? -1;
   if (active >= 0 && !activity.outcome && status === 'working') return headline(`第 ${active + 1}/${activity.plan!.length} 步 · ${activity.plan![active].text}`);
-  const latestAction = activity.steps.find(step => actionKinds.has(step.kind) && (step.state === 'done' || step.state === 'failed'));
+  const since = activity.turn?.startedAt ?? 0;
+  const latestAction = activity.steps.find(step => step.at >= since && actionKinds.has(step.kind) && (step.state === 'done' || step.state === 'failed'));
+  const message = activity.lastMessage && activity.lastMessage.at >= since ? summarySentence(activity.lastMessage.text) : undefined;
   if (status !== 'working') {
     if (activity.outcome === 'aborted') return '最近一轮已中断';
-    if (activity.outcome === 'failed' || status === 'failed') return headline(`失败：${activity.failure ?? activity.steps.find(step => step.state === 'failed' && step.kind !== 'turn')?.title ?? summarySentence(activity.lastMessage?.text) ?? '本轮未完成'}`);
-    if (activity.outcome === 'done') return headline(`${status === 'unknown' ? '最近一轮完成' : '已完成'}：${summarySentence(activity.lastMessage?.text) ?? latestAction?.title ?? '本轮处理'}`);
+    if (activity.outcome === 'failed' || status === 'failed') return headline(`失败：${activity.failure ?? activity.steps.find(step => step.at >= since && step.state === 'failed' && step.kind !== 'turn')?.title ?? message ?? '本轮未完成'}`);
+    if (activity.outcome === 'done') return headline(`${status === 'unknown' ? '最近一轮完成' : '已完成'}：${message ?? latestAction?.title ?? '本轮处理'}`);
   }
-  if (status === 'working' && activity.lastMessage && (!latestAction || /^运行脚本：\w+ (?:内联脚本|脚本)$/.test(latestAction.title))) {
-    const progress = summarySentence(activity.lastMessage.text, 36);
-    if (progress) return headline(`最新说明：${progress}`);
+  if (status === 'working' && message && (!latestAction || /^运行脚本：\w+ (?:内联脚本|脚本)$/.test(latestAction.title))) {
+    return headline(`最新说明：${message}`);
   }
-  const last = latestAction?.title ?? summarySentence(activity.lastMessage?.text) ?? summarySentence(activity.goal) ?? summaryText(title, 35);
-  return headline((status === 'working' ? '工作中 · 最近：' : `${labels[status]} · 上次：`) + (last ?? '未记录具体操作'));
+  const last = latestAction?.title ?? message ?? summarySentence(activity.goal) ?? summaryText(title, 35);
+  return headline((status === 'working' ? '最近：' : `${labels[status]} · 上次：`) + (last ?? '未记录具体操作'));
 }

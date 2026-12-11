@@ -3,6 +3,7 @@ import test from 'node:test';
 import { parseAntigravity, parseClaude, parseCodex, parseDsh, parseGeminiCli, rulesHeadline } from './activities.ts';
 import { asyncAnswerId, encodeAsyncAnswer, readAsyncReplies } from './asyncQuestions.ts';
 import { describeCommand, describeTool, outputTail } from './traceFields.ts';
+import { rulesStage } from './taskStage.ts';
 
 const epoch = 1796000000000;
 const stamp = (offset: number) => new Date(epoch + offset).toISOString();
@@ -63,6 +64,59 @@ test('§4.2 semantic titles name the action and object', () => {
   assert.equal(describeTool('web.search', { query: 'agent dashboard github' }).title, '检索："agent dashboard github"');
 });
 
+test('shell summaries skip setup and wrappers without treating quoted separators as commands', () => {
+  for (const [command, expected] of [
+    ['cd work && npx tsc -p .', '类型检查 tsc'],
+    ['cd "project files"; set -eu\nexport A=1\nS="x; y"; timeout -s KILL 5s env X=1 /bin/nohup /bin/python3 -m pytest tests/', '跑测试 pytest tests/'],
+    ['S=work;curl -s 127.0.0.1:4780/api/v2/snapshot | python3 -c "print(1)"', '请求接口 127.0.0.1:4780/api/v2/snapshot'],
+    ['S=$(mktemp -d); npx tsc', '类型检查 tsc'],
+    ['timeout 30 npm --prefix work/agent-board-preview test', '跑测试 npm test'],
+    ["cd work\nTEXT=$(cat <<'EOF'\nprivate; npm test\nEOF\n)\ncat report.md", '查看 report.md'],
+    ['cd "a b"', '切换目录 a b'],
+    ['sleep 20; tail -n 5 logs/session.log', '查看 tail session.log'],
+    ['cd work && rg "a ; b || c" src', '搜索代码 "a ; b || c"'],
+    ['nohup setsid -f node server.ts', '后台启动服务：server.ts'],
+  ]) {
+    assert.equal(describeTool('run_command', { CommandLine: command }).title, expected);
+    assert.equal(describeTool('exec_command', { cmd: command }).title, expected);
+  }
+  assert.equal(describeCommand('sleep 15').kind, 'wait');
+  const request = describeCommand('env CLIENT_TOKEN=fixture-user API_KEY=fixture-secret curl -u user:1234 -H "Authorization: Bearer fixture-bearer" https://user:fixture-pw@localhost/jobs?token=fixture-token#private');
+  assert.equal(request.title, '请求接口 https://localhost/jobs');
+  assert.doesNotMatch(JSON.stringify(request), /fixture-|user:1234/);
+});
+
+test('Antigravity keeps distinct successful calls, omits zero timings and reports the last action once', () => {
+  const row = (step_index: number, type: string, value: object) => ({ step_index, type, created_at: stamp(step_index), status: 'DONE', ...value });
+  const command = { name: 'run_command', args: { CommandLine: 'cd work; env LANG=C npx tsc -p .' } };
+  const rows = [row(0, 'USER_INPUT', { content: '检查类型' }), row(1, 'PLANNER_RESPONSE', { tool_calls: [command, command] })];
+  assert.equal(rulesHeadline('working', parseAntigravity(jsonl(rows))), '正在用 tsc 检查类型');
+  const result = parseAntigravity(jsonl([...rows,
+    row(2, 'GENERIC', { exit_code: 0, content: `Created At: ${stamp(2)}\nCompleted At: ${stamp(2)}\n` }),
+    row(3, 'GENERIC', { exit_code: 0, content: `Created At: ${stamp(3)}\nCompleted At: ${stamp(45)}\n` }),
+  ]));
+  const steps = result.steps.filter(step => step.kind === 'command');
+  assert.deepEqual(steps.map(step => [step.durationMs, step.exitCode, step.detail]), [[42, 0, undefined], [undefined, 0, undefined]]);
+  assert.equal(result.stats.commands, 2);
+  assert.equal(rulesHeadline('working', result), '最近：类型检查 tsc');
+  assert.equal(rulesStage('working', result)?.task, '类型检查 tsc');
+  assert.equal(rulesStage('working', result)?.progress, undefined);
+});
+
+test('zero or unknown durations stay absent and new turns do not inherit earlier actions', () => {
+  const events = [
+    codex(0, { type: 'task_started', turn_id: 'old' }),
+    codex(0, { type: 'item_completed', item: { type: 'CommandExecution', id: 'sleep', command: ['sleep', '10'], exit_code: 0 } }),
+    codex(0, { type: 'item_completed', item: { type: 'CommandExecution', id: 'old', command: ['npm', 'test'], duration_ms: 0, exit_code: 0 } }),
+    codex(0, { type: 'task_complete', turn_id: 'old', duration_ms: 0, last_agent_message: '先前的测试通过。' }),
+    codex(10, { type: 'task_started', turn_id: 'new' }),
+    codex(11, { type: 'user_message', message: '检查进度' }),
+  ];
+  const result = parseCodex(jsonl(events));
+  assert.doesNotMatch(JSON.stringify(result.steps), /durationMs|退出码 0|0 毫秒/);
+  assert.equal(rulesHeadline('working', result), '最近：检查进度');
+});
+
 test('Codex merges native and function events, extracts edits, plan, token usage and completed result', () => {
   const command = ['bash', '-lc', 'pytest -q tests/'];
   const events = [
@@ -90,7 +144,7 @@ test('Codex merges native and function events, extracts edits, plan, token usage
   assert.equal(commandStep.durationMs, 700);
   assert.equal(commandStep.exitCode, 1);
   assert.equal(commandStep.state, 'failed');
-  assert.match(commandStep.detail!, /退出码 1 · 3 个测试失败/);
+  assert.equal(commandStep.detail, '退出码 1 · 3 个测试失败');
   assert.match(commandStep.output!, /AssertionError/);
   assert.equal(parsed.steps.filter(step => step.kind === 'message').length, 1);
   assert.deepEqual(parsed.files, [{ path: '/fixture/a.ts', op: 'modify' }, { path: '/fixture/b.ts', op: 'add' }]);

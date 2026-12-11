@@ -65,7 +65,6 @@ export const duration = (value: unknown): number | undefined => num(value) ?? (n
 export const durationLabel = (ms: number) => ms >= 60_000 ? `${+(ms / 60_000).toFixed(1)} 分` : ms >= 1000 ? `${+(ms / 1000).toFixed(1)} 秒` : `${Math.round(ms)} 毫秒`;
 export const fileLabel = (value: string) => value.replace(/\/$/, '').split('/').at(-1) || value;
 const quoted = (value: string) => `"${value.replace(/^['"]|['"]$/g, '')}"`;
-const words = (value: string) => (value.match(/"(?:[^"\\]|\\.)*"|'[^']*'|[^\s]+/g) ?? []).map(word => word.replace(/^(['"])(.*)\1$/, '$2'));
 const fileLike = (value: string) => /(?:^\.\.?\/|\/|\.[\w-]{1,9}$)/.test(value) && !/^[-\d,]+$/.test(value);
 const compactPaths = (paths: string[]) => paths.slice(0, 3).map(fileLabel).join('、') + (paths.length > 3 ? ` 等 ${paths.length} 个文件` : '');
 const literal = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/y;
@@ -77,7 +76,7 @@ export function commandText(value: unknown): string | undefined {
   }
   return typeof value === 'string' ? value : undefined;
 }
-type Action = { kind: StepKind; title: string; command?: string; cwd?: string; paths?: string[]; diff?: Step['diff']; changes?: FileChange[]; waiting?: Waiting; pollId?: string; requestedMs?: number; operation?: string };
+type Action = { kind: StepKind; title: string; command?: string; cwd?: string; paths?: string[]; diff?: Step['diff']; changes?: FileChange[]; waiting?: Waiting; pollId?: string; operation?: string };
 function semanticOp(path: string, value: unknown): FileChange {
   const change = obj(value);
   const type = String(obj(change.kind).type ?? change.kind ?? change.type ?? change.op ?? Object.keys(change)[0] ?? '').toLowerCase();
@@ -113,18 +112,78 @@ export function editAction(value: unknown, path?: string, op?: FileChange['op'])
   return { kind: 'edit', title: paths.length ? `${verb} ${compactPaths(paths)}` : '应用文件补丁', paths: paths.length ? paths : undefined, diff: added || removed ? { added, removed } : undefined, changes: [...changes.values()] };
 }
 
+// Read the first useful operation without evaluating shell input. Keep quoted
+// separators inside their argument, including values in NAME="a b; c".
+function primaryCommand(command: string) {
+  // A pasted message in a heredoc is data, not another shell command.
+  const source = command.replace(/\\\r?\n/g, ' ')
+    .replace(/^[ \t]*\w+=\$\(cat[ \t]+<<-?[ \t]*['"]?(\w+)['"]?[ \t]*\n[\s\S]*?(?:^\t*\1[ \t]*\n[ \t]*\)|(?![\s\S]))/gm, '');
+  const words = source.match(/#[^\n]*|&&|[;|\n]|(?:\\.|\$\([^()\n]*\)|"(?:[^"\\]|\\.)*"|'[^']*'|[^\s"'\\;|&])+/g) ?? [];
+  let fallback: string[] = [];
+  let args: string[] = [];
+  for (const word of [...words, '\n']) {
+    if (word.startsWith('#')) continue;
+    if (!/^(?:&&|[;|\n])$/.test(word)) {
+      args.push(word.replace(/^(['"])(.*)\1$/s, '$2'));
+      continue;
+    }
+    let background = false;
+    let i = 0;
+    while (i < args.length) {
+      const name = basename(args[i]);
+      if (/^[A-Za-z_]\w*=/.test(args[i])) { i++; continue; }
+      if (!/^(?:env|nohup|setsid|timeout|npx)$/.test(name)) break;
+      if (name === 'nohup' || name === 'setsid') background = true;
+      i++;
+      while (args[i]?.startsWith('-')) {
+        const option = args[i++];
+        if (/^(?:-[skCu]|--signal|--kill-after|--chdir|--unset)$/.test(option)) i++;
+        if (option === '--') break;
+      }
+      if (name === 'timeout' && /^\d+(?:\.\d+)?[smhd]?$/.test(args[i])) i++;
+    }
+    const tokens = args.slice(i);
+    args = [];
+    if (!tokens.length) continue;
+    tokens[0] = basename(tokens[0]);
+    if (['set', 'export'].includes(tokens[0])) continue;
+    if (!['cd', 'sleep'].includes(tokens[0])) return { tokens, background };
+    fallback = tokens;
+  }
+  return { tokens: fallback, background: false };
+}
+
+function requestTarget(args: string[]) {
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i];
+    if (/^(?:-[uHbdFoT]|--(?:user|proxy-user|header|cookie|data(?:-\w+)?|form|output|upload-file))$/.test(token)) { i++; continue; }
+    const explicit = /^https?:\/\//i.test(token);
+    if (!explicit && !/^(?:localhost|127(?:\.\d+){3}|\[::1\]|[\w.-]+\.\w+:\d+)(?:[:/]|$)/i.test(token)) continue;
+    try {
+      const url = new URL(explicit ? token : 'http://' + token);
+      return (explicit ? url.origin : url.host) + (url.pathname === '/' ? '' : url.pathname);
+    } catch { /* Ignore malformed arguments. */ }
+  }
+}
+
 export function describeCommand(raw: string, cwd?: string): Action {
-  const command = display(raw, 2000, true);
-  const firstLine = raw.split('\n').map(line => line.trim()).find(line => line && !/^(?:#|set -[euo]|export\s)/.test(line)) ?? '';
-  const primary = firstLine.replace(/^(?:cd\s+(?:'[^']*'|"[^"]*"|\S+)\s*&&\s*)+/, '').split(/\s+(?:&&|\|\||\|)\s*|;\s+/)[0];
-  const tokens = words(primary).filter(Boolean);
-  while (tokens[0]?.includes('=') && /^[\w_]+=/.test(tokens[0])) tokens.shift();
-  const program = basename(tokens[0] ?? '');
-  const rest = tokens.slice(1);
+  const safe = raw.replace(/((?:^|[\s;])(?:\w+_)?(?:TOKEN|SECRET)=)(?:"[^"]*"|'[^']*'|[^\s;|&]+)/gi, '$1[已隐藏]');
+  let command = display(safe, 2000, true);
+  const { tokens, background } = primaryCommand(command ?? '');
+  if (/^(?:npm|pnpm|yarn)$/.test(tokens[0]) && /^(?:--prefix|--dir|--cwd)$/.test(tokens[1])) tokens.splice(1, 2);
+  const [program, ...rest] = tokens;
+  const primary = tokens.join(' ');
+  if (program === 'curl') command = command?.replace(/((?:^|\s)(?:-u\s*|--(?:proxy-)?user(?:\s+|=)))(?:"[^"]*"|'[^']*'|\S+)/g, '$1[已隐藏]');
   const paths = rest.filter(token => !token.startsWith('-') && fileLike(token)).slice(0, 8);
   const fields = { command, cwd: cwd && (isAbsolute(cwd) || cwd.startsWith('~/')) ? cwd : undefined, operation: program || undefined };
-  if (/^(?:nohup|setsid)$/.test(program) && /\bnode\b.*\bserver\.[cm]?[jt]s\b/.test(firstLine)) return { ...fields, kind: 'command', title: `后台启动服务：${fileLabel(rest.find(token => /server\.[cm]?[jt]s$/.test(token)) ?? 'Node')}` };
-  if (program === 'sleep') return { ...fields, kind: 'wait', title: '等待', requestedMs: /^\d+(?:\.\d+)?$/.test(rest[0] ?? '') ? Number(rest[0]) * 1000 : undefined };
+  if (!program) return { ...fields, kind: 'command', title: '设置运行环境' };
+  if (program === 'cd') return { ...fields, kind: 'command', title: `切换目录 ${rest.at(-1) ?? '~'}` };
+  if (program === 'tsc') return { ...fields, kind: 'command', title: '类型检查 tsc' };
+  if (program === 'vite' && (!rest.length || /^(?:dev|serve|preview|--host|--port)$/.test(rest[0]))) {
+    return { ...fields, kind: 'command', title: rest[0] === 'preview' ? '预览 Vite 构建' : '启动 Vite 开发服务' };
+  }
+  if (background && program === 'node' && /\bserver\.[cm]?[jt]s\b/.test(primary)) return { ...fields, kind: 'command', title: `后台启动服务：${fileLabel(rest.find(token => /server\.[cm]?[jt]s$/.test(token)) ?? 'Node')}` };
+  if (program === 'sleep') return { ...fields, kind: 'wait', title: '等待' };
   if (program === 'apply_patch' && /^\*\*\* (?:Add|Update|Delete) File:/m.test(raw)) return { ...fields, ...editAction(raw) };
   if (['pytest', 'py.test'].includes(program) || /^(?:python\S*\s+-m\s+(?:pytest|unittest)|(?:npm|pnpm|yarn|bun|go|cargo|uv)\s+(?:run\s+)?test\b|(?:node|deno)\s+(?:--[^\s]+\s+)*--test\b|(?:jest|vitest|ctest|make\s+test)\b)/.test(primary)) {
     const runner = program.startsWith('python') && rest[0] === '-m' ? rest[1] : /^(npm|pnpm|yarn|bun|go|cargo|uv|make)$/.test(program) ? `${program} test` : program;
@@ -142,7 +201,7 @@ export function describeCommand(raw: string, cwd?: string): Action {
   }
   if (['cat', 'sed', 'head', 'tail', 'less', 'nl', 'wc', 'stat', 'file', 'readlink', 'realpath', 'sha256sum'].includes(program)) {
     const target = paths.at(-1) ?? (program === 'sed' ? undefined : rest.filter(item => !item.startsWith('-') && !/^\d+$/.test(item)).at(-1));
-    const action = program === 'sha256sum' ? '校验' : program === 'wc' ? '统计' : '查看';
+    const action = program === 'sha256sum' ? '校验' : program === 'wc' ? '统计' : program === 'tail' ? '查看 tail' : '查看';
     return { ...fields, kind: 'read', title: target ? `${action} ${fileLabel(target)}` : `${action}管道输入（${program}）`, paths: target ? [target] : undefined };
   }
   if (['ls', 'find', 'tree', 'du'].includes(program)) return { ...fields, kind: 'read', title: `${program === 'find' ? '查找文件' : program === 'du' ? '统计目录大小' : '列出目录'}：${rest.find(token => !token.startsWith('-')) ?? '.'}` };
@@ -153,8 +212,7 @@ export function describeCommand(raw: string, cwd?: string): Action {
     return { ...fields, kind: ['status', 'diff', 'log', 'show', 'branch', 'rev-parse'].includes(sub) ? 'read' : 'command', title: (git[sub] ?? (sub === 'rev-parse' ? git.rev : `运行 Git 子命令 ${sub}`)) + (paths.length ? '：' + compactPaths(paths) : '') };
   }
   if (['curl', 'wget'].includes(program)) {
-    const url = rest.find(token => /^https?:\/\//i.test(token));
-    return { ...fields, kind: 'command', title: `请求接口：${url?.split(/[?#]/)[0] ?? program}` };
+    return { ...fields, kind: 'command', title: `请求接口 ${requestTarget(rest) ?? program}` };
   }
   if (program === 'ss' || program === 'lsof') return { ...fields, kind: 'read', title: `检查监听与连接${rest.join(' ').match(/(?:sport\s*=\s*:\s*|TCP:)(\d+)/i)?.[1] ? `：端口 ${rest.join(' ').match(/(?:sport\s*=\s*:\s*|TCP:)(\d+)/i)?.[1]}` : ''}` };
   if (program === 'ps' || program === 'top' || program === 'pgrep') return { ...fields, kind: 'read', title: `检查运行进程（${program}）` };
@@ -163,12 +221,12 @@ export function describeCommand(raw: string, cwd?: string): Action {
     return { ...fields, kind: 'command', title: `${action}：${rest.filter(token => !token.startsWith('-')).slice(-2).map(fileLabel).join('、')}` };
   }
   if (/^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?build|vite\s+build|(?:go|cargo)\s+build|cmake|make|ninja)(?:\s|$)/.test(primary)) return { ...fields, kind: 'command', title: `构建项目（${program}）` };
-  if (/^(?:python[\d.]*|node|bash|sh|perl|ruby|awk)$/.test(program)) {
+  if (/^(?:python[\d.]*|node|bash|sh|perl|ruby|awk|\$\w+)$/.test(program)) {
     const script = rest.find(token => /\.(?:py|mjs|cjs|ts|js|sh|rb|pl)$/.test(token));
     const visibleLine = raw.split('\n').slice(1).find(line => /^\s*(?:#(?![!#])\s*\S|(?:def|function|class)\s+\w)/.test(line));
     return { ...fields, kind: 'command', title: `运行脚本：${script ? fileLabel(script) : display(visibleLine?.replace(/^\s*#\s*/, ''), 48) ?? `${program} ${primary.includes('<<') ? '内联脚本' : '脚本'}`}` };
   }
-  return { ...fields, kind: 'command', title: `运行程序：${program || 'Shell'}${paths.length ? ' · ' + compactPaths(paths) : ''}` };
+  return { ...fields, kind: 'command', title: `运行程序：${program}${paths.length ? ' · ' + compactPaths(paths) : ''}` };
 }
 
 export function describeTool(name: string, payload: unknown): Action {
@@ -180,7 +238,7 @@ export function describeTool(name: string, payload: unknown): Action {
   const cwd = display(args.workdir ?? args.cwd ?? args.Cwd ?? args.DirectoryPath, 900);
   const query = display(args.query ?? args.Query ?? args.pattern ?? args.search_query?.[0]?.q ?? args.queries?.[0]?.q ?? args.queries?.[0] ?? args.SearchTerm ?? args.QueryText, 140);
   if (/^write_stdin$|^command_status$|^poll_command$/.test(normal)) return { kind: 'wait', title: '查看后台命令输出', pollId: String(args.session_id ?? args.CommandId ?? args.command_id ?? '') || undefined };
-  if (/^(sleep|wait_seconds|delay)$/.test(normal)) return { kind: 'wait', title: '等待', requestedMs: num(args.duration_ms ?? args.milliseconds ?? args.ms) ?? (num(args.seconds) !== undefined ? args.seconds * 1000 : undefined) };
+  if (/^(sleep|wait_seconds|delay)$/.test(normal)) return { kind: 'wait', title: '等待' };
   if (/^(?:exec_command|bash|shell|shell_command|run_shell_command|run_command|terminal|terminal_exec|execute_command|shell_exec)$/.test(normal) && command) return describeCommand(command, cwd);
   if (/apply_patch|^patch$/.test(normal)) return editAction(typeof payload === 'string' && !Object.keys(args).length ? payload : args.patch ?? args.input ?? args.changes, path);
   if (/^(edit|multi_edit|write|write_to_file|str_replace_editor|replace|edit_file|write_file|replace_file_content|multi_replace_file_content|delete_file|create_file|update_file)$/.test(normal)) return editAction(undefined, path, normal.startsWith('delete') ? 'delete' : normal.startsWith('create') ? 'add' : /^(?:write|write_file|write_to_file)$/.test(normal) ? 'unknown' : 'modify');

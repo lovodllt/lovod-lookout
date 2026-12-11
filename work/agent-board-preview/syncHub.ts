@@ -7,12 +7,11 @@ import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
-import { promisify } from 'node:util';
-import { gzip } from 'node:zlib';
+import { sendJsonGet, sendSnapshot } from './httpJson.ts';
 import WebSocket, { WebSocketServer } from 'ws';
 import {
   boardOrigin, compactSnapshot, limitedBytes, requestTask, sessionLaunchRoute, syncHeartbeat, taskRoute,
-  SYNC_MAX_BODY, SYNC_MAX_FRAME, SYNC_ONLINE_MS, SYNC_POLL_MS, SYNC_SOCKET_PATH, TASK_STATUSES, SyncError,
+  SYNC_DEFLATE, SYNC_MAX_BODY, SYNC_MAX_FRAME, SYNC_ONLINE_MS, SYNC_POLL_MS, SYNC_SOCKET_PATH, TASK_STATUSES, SyncError,
   SYNC_DEVICE_REMOVED, SYNC_HEARTBEAT_MS, SYNC_PAIRING_REJECTED, SYNC_RECONNECTING_MS,
   SESSION_LAUNCH_BODY_LIMIT, SESSION_LAUNCH_HEADER,
   type BoardReply, type BoardRequest, type DeviceStatus,
@@ -23,7 +22,6 @@ import { createSessionMeta, readSessionPatch, sessionMetaId } from './sessionMet
 import { lookoutBuild } from './buildInfo.mjs';
 import type { SessionModelDetails, Snapshot, Step, ToolQuotas } from './types.ts';
 
-const gzipSnapshot = promisify(gzip);
 const hubBuild = lookoutBuild();
 const origin = boardOrigin(process.env.BOARD_SYNC_BOARD);
 const port = Number(process.env.BOARD_SYNC_PORT ?? 4781);
@@ -184,38 +182,7 @@ async function serveSnapshot(request: IncomingMessage, response: ServerResponse,
   const aggregateData = aggregate();
   const snapshot = readOnly ? { ...aggregateData, readOnly: true }
     : { ...aggregateData, ...sessionMeta.snapshot(aggregateData.tasks) };
-  response.setHeader('Vary', 'Accept-Encoding');
-  const times = JSON.stringify([snapshot.generatedAt, ...snapshot.devices.map(device => device.lastSeen ?? null)]);
-  if (times.length <= 4096) {
-    // Keep changing clock readings out of the revision, but return them even when the data is unchanged.
-    const content = { ...snapshot, generatedAt: undefined,
-      devices: snapshot.devices.map(({ lastSeen: _lastSeen, ...device }) => device) };
-    const tag = '"' + createHash('sha256').update(JSON.stringify(content)).digest('base64url') + '"';
-    response.setHeader('ETag', 'W/' + tag);
-    if (request.headers['if-none-match']?.split(',').some(value => {
-      const match = value.trim();
-      return match === '*' || match.replace(/^W\//, '') === tag;
-    })) {
-      response.writeHead(304, { 'X-Lookout-Snapshot-Times': times });
-      response.end();
-      return;
-    }
-  }
-  let body = Buffer.from(JSON.stringify(snapshot));
-  const encoding = new Map((request.headers['accept-encoding'] ?? '').toLowerCase().split(',').map(value => {
-    const [coding, ...params] = value.trim().split(';');
-    const quality = params.find(param => /^\s*q\s*=/.test(param));
-    return [coding.trim(), quality === undefined ? 1 : Number(quality.split('=')[1])] as const;
-  }));
-  if (body.length >= 1024 && (encoding.get('gzip') ?? encoding.get('*') ?? 0) > 0) {
-    const compressed = await gzipSnapshot(body, { level: 5 });
-    if (compressed.length < body.length) {
-      body = compressed;
-      response.setHeader('Content-Encoding', 'gzip');
-    }
-  }
-  response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': body.length });
-  response.end(body);
+  await sendSnapshot(request, response, snapshot);
 }
 
 function splitId(id: string) {
@@ -309,17 +276,19 @@ async function forwardTask(request: IncomingMessage, response: ServerResponse, u
     const data = JSON.parse(body.toString('utf8')) as { steps?: Step[]; limitedByLength?: boolean; truncated?: boolean };
     if (!Array.isArray(data.steps)) throw new SyncError(502, '远端执行记录格式不完整。');
     const limited = limitTimeline(data.steps, timelineBytes);
-    json(response, 200, { ...data, steps: limited.steps, limitedByLength: data.limitedByLength || limited.limitedByLength,
+    await sendJsonGet(request, response, { ...data, steps: limited.steps, limitedByLength: data.limitedByLength || limited.limitedByLength,
       truncated: data.truncated || limited.limitedByLength });
   } else if (route.detail === 'messages' && request.method === 'GET' && reply.status === 200) {
     const data = rewriteChatImages(JSON.parse(body.toString('utf8')), native, route.id);
-    json(response, 200, readOnly ? {
+    await sendJsonGet(request, response, readOnly ? {
       conversation: data.conversation,
       conversationClipped: data.conversationClipped,
       previousCursor: data.previousCursor,
       modelDetails: data.modelDetails,
       messages: [], reason: '当前入口仅支持查看。',
     } : data);
+  } else if (route.detail === 'timeline' && reply.status === 200) {
+    await sendJsonGet(request, response, body, true);
   } else {
     const type = route.detail === 'chat-image' && /^image\/(png|jpeg|gif|webp)$/i.test(reply.type)
       ? reply.type : 'application/json; charset=utf-8';
@@ -427,7 +396,7 @@ async function serve(request: IncomingMessage, response: ServerResponse, viewHos
 }
 
 const server = createServer((request, response) => void serve(request, response));
-const websocket = new WebSocketServer({ noServer: true, maxPayload: SYNC_MAX_FRAME, perMessageDeflate: false });
+const websocket = new WebSocketServer({ noServer: true, maxPayload: SYNC_MAX_FRAME, perMessageDeflate: SYNC_DEFLATE });
 server.on('upgrade', (request, socket, head) => {
   const incoming = address(request);
   if (!incoming || request.url !== SYNC_SOCKET_PATH || (request.headers.origin && request.headers.origin !== incoming)) {
@@ -471,7 +440,7 @@ websocket.on('connection', ws => {
         connections.get(device.id)?.socket.close(4009, 'Device session replaced');
         connections.set(device.id, link);
         link.snapshotRefresh = message.snapshotRefresh === true;
-        ws.send(JSON.stringify({ type: 'welcome', id: device.id, secret: newSecret, snapshotRefresh: link.snapshotRefresh || undefined }));
+        ws.send(JSON.stringify({ type: 'welcome', id: device.id, secret: newSecret, snapshotRefresh: link.snapshotRefresh || undefined }), { compress: false });
         return;
       }
       if (!registered.has(device.id)) { ws.close(1008, SYNC_DEVICE_REMOVED); return; }
@@ -508,10 +477,18 @@ setInterval(() => {
   }
 }, SYNC_HEARTBEAT_MS).unref();
 
+let localRevision: string | undefined;
 async function refreshLocal() {
   try {
-    const result = await fetch(origin + '/api/v2/snapshot', { signal: AbortSignal.timeout(3000) });
-    if (result.ok) observed.set('local', { snapshot: compactSnapshot(await result.json()), at: Date.now() });
+    const previous = observed.get('local');
+    const headers: Record<string, string> = { 'Accept-Encoding': 'identity' };
+    if (previous && localRevision) headers['If-None-Match'] = localRevision;
+    const result = await fetch(origin + '/api/v2/snapshot', { headers, signal: AbortSignal.timeout(3000) });
+    if (result.status === 304 && previous && localRevision) previous.at = Date.now();
+    else if (result.ok) {
+      observed.set('local', { snapshot: compactSnapshot(await result.json()), at: Date.now() });
+      localRevision = result.headers.get('etag') ?? undefined;
+    }
   } catch { /* Keep the last snapshot while the local board restarts. */ }
   setTimeout(refreshLocal, SYNC_POLL_MS).unref();
 }

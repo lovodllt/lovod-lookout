@@ -88,6 +88,19 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
       conversation, modelDetails, messages: [], reason: '当前入口仅支持查看。',
     });
     assert.equal((await (await request(hub, taskPath + '/messages')).json()).mode, 'queue');
+    for (const path of [taskPath + '/messages', taskPath + '/timeline']) {
+      const first = await request(hub, path);
+      const validator = first.headers.get('etag');
+      assert.ok(validator);
+      await first.json();
+      const headers = { 'If-None-Match': validator };
+      assert.equal((await request(hub, path, { headers })).status, 304);
+      if (path.endsWith('/messages')) {
+        const restricted = await request(view, path, { headers });
+        assert.equal(restricted.status, 200);
+        assert.equal((await restricted.json()).controls, undefined);
+      }
+    }
     const brandedHost = 'lovod-lookout.localhost:' + hubPort;
     assert.equal((await requestWithHost('/', { Host: brandedHost })).status, 200);
     assert.equal((await requestWithHost('/', { Host: brandedHost, 'X-Forwarded-Proto': 'https' })).status, 403);
@@ -208,6 +221,15 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
     assert.equal((await launched.json()).taskId, remoteId);
     const limited = await request(hub, '/api/v2/tasks/' + encodeURIComponent(remoteId) + '/timeline?maxBytes=16384');
     assert.equal(limited.status, 200);
+    assert.equal(limited.headers.get('content-encoding'), 'gzip');
+    const detailTag = limited.headers.get('etag');
+    assert.ok(detailTag);
+    const path = '/api/v2/tasks/' + encodeURIComponent(remoteId) + '/timeline?maxBytes=';
+    const sameDetail = await request(hub, path + '16384', { headers: { 'If-None-Match': detailTag } });
+    assert.equal(sameDetail.status, 304);
+    const larger = await request(hub, path + '32768', { headers: { 'If-None-Match': detailTag } });
+    assert.equal(larger.status, 200);
+    await larger.json();
     const result = await limited.json();
     assert.equal(result.limitedByLength, true);
     assert.equal(result.steps[0].id, legacySteps[0].id);

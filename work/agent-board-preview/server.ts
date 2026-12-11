@@ -22,6 +22,7 @@ import { geminiRenewalLeadMs, geminiSubscriptionDue, readAntigravityQuota, refre
 import { compactQuotas } from './quotaSnapshot.ts';
 import { antigravityLaunchModels, createSessionLaunches, SessionLaunchError } from './sessionLaunches.ts';
 import { readModelSelection } from './sessionModel.ts';
+import { prepareSnapshot, sendJsonGet } from './httpJson.ts';
 import { createSessionMeta, readSessionPatch, sessionMetaId } from './sessionMeta.ts';
 import { SESSION_LAUNCH_BODY_LIMIT, SESSION_LAUNCH_HEADER, sessionLaunchRoute, SyncError } from './syncProtocol.ts';
 import type { Activity, SessionModelDetails, Snapshot, SubscriptionQuota, Task, ToolId, ToolQuotas } from './types.ts';
@@ -44,7 +45,7 @@ const sessionMeta = createSessionMeta(process.env.BOARD_INTERVENTION_DB);
 const collectorBuild = lookoutBuild();
 const settingsPath = '/api/v2/settings/summarizer';
 let snapshot: Snapshot | undefined;
-let snapshotJson: string | undefined;
+let replySnapshot: ReturnType<typeof prepareSnapshot> | undefined;
 let codexQuota: SubscriptionQuota | undefined;
 let nextCodexCheck = 0;
 let geminiQuota: SubscriptionQuota | undefined;
@@ -60,7 +61,7 @@ let serial = 0;
 const pending = new Map<number, (value: { status: number; body: unknown }) => void>();
 
 function publishSnapshot() {
-  if (snapshot) snapshotJson = JSON.stringify({
+  if (snapshot) replySnapshot = prepareSnapshot({
     ...snapshot, ...sessionMeta.snapshot(snapshot.tasks, 'local|'), collectorBuild, quotas: compactQuotas(quotas), launchers,
   });
 }
@@ -140,9 +141,9 @@ collector.on('message', ({ kind, body, serial, status }) => {
 });
 collector.on('error', error => { console.error('Collector stopped:', error); process.exit(1); });
 
-function json(response: ServerResponse, code: number, value: unknown, encoded = false) {
+function json(response: ServerResponse, code: number, value: unknown) {
   response.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
-  response.end(encoded ? value : JSON.stringify(value));
+  response.end(JSON.stringify(value));
 }
 
 const bodyLimit = 16 * 1024;
@@ -330,7 +331,7 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
   const canSteerQueued = queue && codex?.steerTurnId
     ? result.messages.filter(message => message.state === 'queued' && queue.some(item => item.id === message.queueId)).map(message => message.id)
     : undefined;
-  json(response, 200, { ...result, conversation, conversationClipped: data?.conversationClipped, previousCursor: data?.previousCursor, modelDetails, controls, asyncPrompts, canSteerQueued, canArchiveImages: true });
+  await sendJsonGet(request, response, { ...result, conversation, conversationClipped: data?.conversationClipped, previousCursor: data?.previousCursor, modelDetails, controls, asyncPrompts, canSteerQueued, canArchiveImages: true });
 }
 
 async function readChatImage(id: string, key: ChatImageKey) {
@@ -432,8 +433,8 @@ const server = createServer(async (request, response) => {
     if (url.pathname === '/api/v2/snapshot') {
       await initial;
       if (sessionMeta.changed()) publishSnapshot();
-      if (!snapshotJson) { json(response, 500, { error: '会话采集尚未就绪' }); return; }
-      json(response, 200, snapshotJson, true);
+      if (!replySnapshot) { json(response, 500, { error: '会话采集尚未就绪' }); return; }
+      await replySnapshot(request, response);
       return;
     }
     const match = /^\/api\/v2\/tasks\/([^/]+)\/timeline$/.exec(url.pathname);
@@ -443,7 +444,8 @@ const server = createServer(async (request, response) => {
       const maxBytes = parseTimelineBytes(url.searchParams.get('maxBytes'));
       if (maxBytes === undefined) { json(response, 400, { error: '无效的执行记录长度上限。' }); return; }
       const result = await collectedDetail('timeline', id, { maxBytes });
-      json(response, result.status, result.body);
+      if (result.status === 200) await sendJsonGet(request, response, result.body);
+      else json(response, result.status, result.body);
       return;
     }
     const path = decodeURIComponent(url.pathname);

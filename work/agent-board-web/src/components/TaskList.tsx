@@ -1,12 +1,15 @@
-import { ChevronDown, ChevronRight, Copy, FileDiff, GitFork, Sparkles, Terminal } from "lucide-react";
+import { Archive, ArchiveRestore, ChevronDown, ChevronRight, Copy, Ellipsis, PencilLine, Pin, PinOff, Tags, FileDiff, GitFork, Sparkles, Terminal } from "lucide-react";
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import type { Task, ToolId } from "../types";
 import type { TaskBranch } from "../taskTree";
 import { ago, duration, TOOL_META } from "../format";
-import { StatusDot, ToolMark } from "./ui";
+import { StatusDot, ToolMark, TagChip } from "./ui";
+
+export type SessionAction = "pin" | "archive" | "rename" | "tags";
 
 type Props = {
+  onAction?: (task: Task, action: SessionAction) => void;
   groups: [ToolId, TaskBranch[]][];
   grouped: boolean;
   selectedId: string | null;
@@ -42,13 +45,15 @@ function Row({ task, selected, onSelect, onMenu, now }: {
     >
       <div className="tr-top">
         <StatusDot status={task.status} />
-        <span className="tr-title">{task.title}</span>
+        {task.meta?.pinned && <Pin size={12} className="pin-mark" aria-label="已置顶" />}
+        <span className="tr-title" title={task.title}>{task.meta?.alias || task.title}</span>
         <span className="tr-time" title={new Date(task.updatedAt).toLocaleString()}>{ago(task.updatedAt, now)}</span>
       </div>
       <div className={`tr-headline${task.status === "needs-you" ? " attn" : ""}`}>
         {task.headlineSource === "llm" && <Sparkles size={11} className="llm-mark" aria-label="AI 总结" />}
         {task.headline}
       </div>
+      {!!task.meta?.tags?.length && <div className="tr-tags">{task.meta.tags.map(tag => <TagChip key={tag} tag={tag} />)}</div>}
       <div className="tr-meta">
         <span className="chip-soft">{task.surface}</span>
         {task.deviceName && <span className={`task-device${task.deviceOnline === false ? " off" : ""}`} title={task.deviceName}>
@@ -72,11 +77,14 @@ function Row({ task, selected, onSelect, onMenu, now }: {
   );
 }
 
-export function TaskList({ groups, grouped, selectedId, onSelect, now, collapsed, onToggleBranch }: Props) {
-  const [menu, setMenu] = useState<{ value: string; left: number; top: number; opener: HTMLButtonElement }>();
+export function TaskList({ groups, grouped, selectedId, onSelect, now, collapsed, onToggleBranch, onAction }: Props) {
+  const [menu, setMenu] = useState<{ task: Task; value: string; left: number; top: number; opener: HTMLButtonElement }>();
   const [notice, setNotice] = useState("");
   const menuRef = useRef<HTMLDivElement>(null);
   const open = !!menu;
+  useEffect(() => {
+    if (selectedId) document.querySelector<HTMLElement>(".task-row[aria-current=true]")?.scrollIntoView({ block: "nearest" });
+  }, [selectedId]);
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => {
@@ -105,12 +113,19 @@ export function TaskList({ groups, grouped, selectedId, onSelect, now, collapsed
     const sessionId = task.sessionId || (raw.startsWith("gemini-cli:") ? suffix.split(".", 1)[0] : suffix);
     const bounds = event.currentTarget.getBoundingClientRect();
     setMenu({
-      value: `${TOOL_META[task.tool].name}|${sessionId}`,
-      left: Math.max(6, Math.min(event.clientX || bounds.left + 10, window.innerWidth - 164)),
-      top: Math.max(6, Math.min(event.clientY || bounds.top + 8, window.innerHeight - 53)),
+      task, value: `${TOOL_META[task.tool].name}|${sessionId}`,
+      left: Math.max(6, Math.min(event.clientX || bounds.left + 10, window.innerWidth - 174)),
+      top: Math.max(6, Math.min(event.clientY || bounds.top + 8, window.innerHeight - (onAction ? 200 : 56))),
       opener: event.currentTarget,
     });
     setNotice("");
+  }
+
+  function runAction(action: SessionAction) {
+    if (!menu) return;
+    menu.opener.focus({ preventScroll: true });
+    setMenu(undefined);
+    onAction?.(menu.task, action);
   }
 
   async function copyId() {
@@ -143,6 +158,9 @@ export function TaskList({ groups, grouped, selectedId, onSelect, now, collapsed
       <li key={task.id}>
         <div className={`task-node-row${selected ? " selected" : ""}${hasBranches ? " has-branches" : ""}`}>
           <Row task={task} selected={selected} onSelect={() => onSelect(task.id)} onMenu={showMenu} now={now} />
+          <button type="button" className="row-more icon-btn" aria-label={`会话操作 · ${task.meta?.alias || task.title}`}
+            aria-haspopup="menu" aria-expanded={menu?.task.id === task.id}
+            onClick={event => showMenu(event, task)}><Ellipsis size={16} /></button>
           {hasBranches && (
             <button type="button" className="task-branch-toggle" aria-expanded={expanded} aria-controls={branchId}
               aria-label={toggleLabel} title={toggleLabel} onClick={() => onToggleBranch(task.id)}>
@@ -177,6 +195,9 @@ export function TaskList({ groups, grouped, selectedId, onSelect, now, collapsed
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
             event.stopPropagation();
+            const items = Array.from(event.currentTarget.querySelectorAll("button"));
+            const current = items.indexOf(document.activeElement as HTMLButtonElement);
+            items[(current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
             return;
           }
           if (event.key !== "Escape" && event.key !== "Tab") return;
@@ -184,7 +205,17 @@ export function TaskList({ groups, grouped, selectedId, onSelect, now, collapsed
           setMenu(undefined);
           menu.opener.focus({ preventScroll: true });
         }}>
-        <button ref={button => button?.focus({ preventScroll: true })} type="button" role="menuitem" onClick={() => void copyId()}>
+        {onAction && <>
+          <button type="button" role="menuitem" autoFocus onClick={() => runAction("pin")}>
+            {menu.task.meta?.pinned ? <><PinOff size={15} />取消置顶</> : <><Pin size={15} />置顶会话</>}
+          </button>
+          <button type="button" role="menuitem" onClick={() => runAction("rename")}><PencilLine size={15} />重命名</button>
+          <button type="button" role="menuitem" onClick={() => runAction("tags")}><Tags size={15} />编辑标签</button>
+          <button type="button" role="menuitem" onClick={() => runAction("archive")}>
+            {menu.task.meta?.archived ? <><ArchiveRestore size={15} />移出归档</> : <><Archive size={15} />归档会话</>}
+          </button>
+        </>}
+        <button autoFocus={!onAction} type="button" role="menuitem" onClick={() => void copyId()}>
           <Copy size={15} />复制会话 ID
         </button>
       </div>, document.body)}

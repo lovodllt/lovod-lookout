@@ -1,8 +1,9 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, Copy, Check } from "lucide-react";
+import { ChevronRight, Copy, Check, Search, X, CircleAlert } from "lucide-react";
 import type { Step, StepKind } from "../types";
 import { clock, dayLabel, duration, basename } from "../format";
 import { KindIcon, KIND_LABEL, StateIcon } from "./ui";
+import { cleanDetail, groupRepeats, meaningfulDuration, type StepGroup } from "../logic/timeline";
 import { ChatText } from "./ChatText";
 
 type Filter = "all" | "action" | "command" | "edit" | "talk";
@@ -53,7 +54,8 @@ function StepRow({ step, now, defaultOpen }: { step: Step; now: number; defaultO
     && !/^(?:`{3,}\w*|~{3,}\w*|\$\$)$/.test(line)) ?? text;
   const multiline = text !== firstLine;
   const expandable = dialogue ? multiline || overflow : hasBody(step);
-  const dur = step.state === "running" ? duration(now - step.at) : duration(step.durationMs);
+  const detail = cleanDetail(step.detail);
+  const dur = !meaningfulDuration(step) ? "" : step.state === "running" ? duration(now - step.at) : duration(step.durationMs);
 
   useLayoutEffect(() => {
     const target = preview.current;
@@ -89,7 +91,7 @@ function StepRow({ step, now, defaultOpen }: { step: Step; now: number; defaultO
               {dialogue ? KIND_LABEL[step.kind] : step.title}
               {step.count && step.count > 1 ? <span className="step-count">×{step.count}</span> : null}
             </span>}
-          {step.detail && <span className={`step-detail${step.state === "failed" ? " c-failed" : ""}`}>{step.detail}</span>}
+          {detail && <span className={`step-detail${step.state === "failed" ? " c-failed" : ""}`}>{detail}</span>}
         </div>
         <span className="step-right">
           {step.diff && <span className="diffstat"><b>+{step.diff.added}</b><i>−{step.diff.removed}</i></span>}
@@ -130,21 +132,41 @@ function StepRow({ step, now, defaultOpen }: { step: Step; now: number; defaultO
   );
 }
 
-export function TimelineView({ steps, now, truncated, limitedByLength, loading }: {
+function StepRun({ run, now }: { run: StepGroup; now: number }) {
+  const first = run.steps[0];
+  if (run.steps.length === 1) return <StepRow step={first} now={now} defaultOpen={first.state === "failed" || first.state === "running"} />;
+  return <li className="step-run">
+    <details>
+      <summary><span className="step-time">{clock(first.at)}</span><KindIcon kind={first.kind} />
+        <span className="step-title">{first.title}</span><b>×{run.steps.length}</b><ChevronRight size={14} /></summary>
+      <ol className="steps">{run.steps.map(step => <StepRow key={step.id} step={step} now={now} defaultOpen={false} />)}</ol>
+    </details>
+  </li>;
+}
+
+export function TimelineView({ steps, now, truncated, limitedByLength, loading, error, retry }: {
+  error?: string; retry?: () => void;
   steps: Step[]; now: number; truncated: boolean; limitedByLength: boolean; loading: boolean;
 }) {
   const [filter, setFilter] = useState<Filter>("all");
   const [showWait, setShowWait] = useState(false);
+  const [failuresOnly, setFailuresOnly] = useState(false);
+  const [query, setQuery] = useState<string | null>(null);
+  const failed = steps.filter(step => step.state === "failed").length;
 
   const visible = useMemo(() => {
     const f = FILTERS.find((x) => x.id === filter)!;
-    return steps.filter((s) => (showWait || s.kind !== "wait" || s.state === "running")
+    const needle = query?.trim().toLowerCase();
+    return steps.filter((s) => (!failuresOnly || s.state === "failed")
+      && (showWait || s.kind !== "wait" || s.state === "running" || s.state === "failed")
+      && (!needle || [s.title, s.command, s.detail, s.output, s.text, s.cwd, ...s.paths ?? []].some(value => value?.toLowerCase().includes(needle)))
       && (!f.kinds || f.kinds.includes(s.kind)) && (!isDialogue(s) || dialogueText(s)));
-  }, [steps, filter, showWait]);
+  }, [steps, filter, showWait, failuresOnly, query]);
 
   const waitCount = steps.filter((s) => s.kind === "wait").reduce((a, s) => a + (s.count ?? 1), 0);
 
   // 按回合分组（保持倒序）
+  const today = new Date(now).toDateString();
   const groups = useMemo(() => {
     const out: { key: string; label: string; steps: Step[] }[] = [];
     for (const s of visible) {
@@ -153,27 +175,40 @@ export function TimelineView({ steps, now, truncated, limitedByLength, loading }
       if (last && last.key === key) last.steps.push(s);
       else out.push({ key, label: dayLabel(s.at, now), steps: [s] });
     }
-    return out;
-  }, [visible, now]);
+    return out.map(group => ({ ...group, runs: groupRepeats(group.steps) }));
+  }, [visible, today]);
 
   return (
     <section className="timeline">
       <div className="tl-toolbar">
-        <h3>执行记录</h3>
+        <div className="tl-title">
+          <h3>执行记录</h3><span className="muted">{visible.length} 条</span>
+          {(failed > 0 || failuresOnly) && <button className="fail-filter" aria-pressed={failuresOnly}
+            onClick={() => { setFailuresOnly(!failuresOnly); setFilter("all"); }}><CircleAlert size={13} />失败 {failed}</button>}
+          <button type="button" className="icon-btn tl-search" aria-label="搜索执行记录" aria-pressed={query !== null}
+            onClick={() => setQuery(query === null ? "" : null)}><Search size={15} /></button>
+          <label className="toggle">
+            <input type="checkbox" checked={showWait} onChange={(e) => setShowWait(e.target.checked)} />
+            显示等待{waitCount ? `（${waitCount}）` : ""}
+          </label>
+        </div>
         <div className="seg">
           {FILTERS.map((f) => (
-            <button key={f.id} className={filter === f.id ? "on" : ""} onClick={() => setFilter(f.id)}>{f.label}</button>
+            <button key={f.id} className={filter === f.id ? "on" : ""} onClick={() => { setFilter(f.id); setFailuresOnly(false); }}>{f.label}</button>
           ))}
         </div>
-        <label className="toggle">
-          <input type="checkbox" checked={showWait} onChange={(e) => setShowWait(e.target.checked)} />
-          显示等待{waitCount ? `（${waitCount}）` : ""}
-        </label>
+        {query !== null && <div className="search timeline-search">
+          <Search size={14} /><input autoFocus aria-label="搜索执行内容" placeholder="查找命令、路径、输出或对话"
+            value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === "Escape") setQuery(null); }} />
+          <button className="icon-btn" aria-label="关闭记录搜索" onClick={() => setQuery(null)}><X size={14} /></button>
+        </div>}
       </div>
+      {error && <div role="status" className="board-warning">{retry ? `执行记录刷新失败${steps.length ? "，保留上次结果" : ""}` : error}
+        {retry && <button onClick={retry}>重试</button>}</div>}
       {loading && !steps.length ? (
         <div className="skeleton-list">{Array.from({ length: 6 }, (_, i) => <div key={i} className="skeleton" />)}</div>
       ) : !visible.length ? (
-        <div className="empty small">没有可显示的记录</div>
+        error ? null : <div className="empty small">{query || failuresOnly || filter !== "all" ? "没有符合筛选条件的记录" : "没有可显示的记录"}</div>
       ) : (
         groups.map((g, gi) => (
           <div key={g.key + gi} className="tl-group">
@@ -183,7 +218,7 @@ export function TimelineView({ steps, now, truncated, limitedByLength, loading }
               <span className="muted">{g.steps.length} 条</span>
             </div>
             <ol className="steps">
-              {g.steps.map((s) => <StepRow key={s.id} step={s} now={now} defaultOpen={s.state === "failed" || s.state === "running"} />)}
+              {g.runs.map(run => <StepRun key={run.key} run={run} now={now} />)}
             </ol>
           </div>
         ))

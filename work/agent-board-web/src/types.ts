@@ -74,6 +74,20 @@ export type Task = {
   tokens?: { input?: number; output?: number; contextPct?: number };
   depth: "full" | "partial" | "session-only";
   updatedAt: number;
+  /** 会话管理元数据（置顶/别名/归档/标签），后端支持后随快照下发。 */
+  meta?: SessionMeta;
+};
+
+export type SessionMeta = {
+  pinned?: boolean;
+  alias?: string;
+  archived?: boolean;
+  tags?: string[];
+  updatedAt?: number;
+};
+
+export type BoardCapabilities = {
+  sessionMeta?: boolean;
 };
 
 export type Snapshot = {
@@ -94,6 +108,7 @@ export type Snapshot = {
   tasks: Task[];
   quotas?: ToolQuotas;
   launchers?: ToolId[];
+  capabilities?: BoardCapabilities;
 };
 export type SyncDevice = {
   id: string; name: string; local: boolean; online: boolean; reconnecting?: boolean; stale?: boolean; lastSeen?: number;

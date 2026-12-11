@@ -38,14 +38,19 @@ export function ago(ts: number | undefined, now: number): string {
 
 export function duration(ms: number | undefined): string {
   if (ms == null || !isFinite(ms)) return "";
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  const s = ms / 1000;
-  if (s < 60) return `${s < 10 ? s.toFixed(1) : Math.round(s)}s`;
-  const m = Math.floor(s / 60);
-  const rs = Math.round(s % 60);
+  if (ms < 1000) return `${Math.max(0, Math.round(ms))}ms`;
+  if (ms < 10_000) {
+    const tenths = Math.round(ms / 100) / 10;
+    if (tenths < 10) return `${tenths.toFixed(1)}s`;
+  }
+  // 先对总秒数取整再拆分，避免出现“7分60秒”。
+  const total = Math.round(ms / 1000);
+  if (total < 60) return `${total}s`;
+  const m = Math.floor(total / 60);
+  const rs = total % 60;
   if (m < 60) return rs ? `${m}分${rs}秒` : `${m}分`;
   const h = Math.floor(m / 60);
-  return `${h}时${m % 60}分`;
+  return m % 60 ? `${h}时${m % 60}分` : `${h}时`;
 }
 
 export function clock(ts: number): string {

@@ -3,7 +3,7 @@ import { detailReader, pollDelay } from "./logic/poll";
 import { demoSnapshot, demoTimeline } from "./mock";
 import { ANDROID, boardFetch } from "./boardTransport";
 import { readSyncSnapshot, SyncResponseError, type SyncSnapshotCache } from "../../agent-board-desktop/snapshotFetch.mjs";
-import type { CodexQuestionAnswer, ConversationEntry, MessageAction, SessionLaunchOptions, SessionLaunchReceipt, SessionMessage, SessionMessages, Snapshot, SyncDevice, Timeline, ToolId } from "./types";
+import type { CodexQuestionAnswer, ConversationEntry, MessageAction, SessionLaunchOptions, SessionLaunchReceipt, SessionMessage, SessionMessages, SessionMeta, Snapshot, SyncDevice, Timeline, ToolId } from "./types";
 
 export const DEMO = !ANDROID && new URLSearchParams(location.search).has("demo");
 const POLL_MS = 3000;
@@ -260,6 +260,26 @@ async function postSync<T>(path: string) {
   if (!response.ok) throw new Error(result.error || "同步操作失败。");
   return result as T;
 }
+
+// ============ 扩展接口 ============
+
+async function sendJson<T>(path: string, method: "POST" | "PATCH", action: string, body: unknown, timeout = 12_000): Promise<T> {
+  const response = await boardFetch(path, {
+    method, headers: { "Content-Type": "application/json", "X-Agent-Lookout-Action": action },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(timeout),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    if (response.status >= 500) throw new Error(payload.error ?? "后端暂时无法处理。");
+    throw new MessageRequestError(payload.error ?? `请求被拒绝（${response.status}）。`);
+  }
+  return payload as T;
+}
+
+const taskUrl = (id: string) => `/api/v2/tasks/${encodeURIComponent(id)}`;
+
+export const patchSessionMeta = (taskId: string, patch: Partial<SessionMeta>) =>
+  sendJson<{ meta: SessionMeta }>(taskUrl(taskId) + "/meta", "PATCH", "board-session-meta", patch);
 
 export const createDevicePairing = () => postSync<{ code: string; expiresAt: number; url: string }>("/api/sync/pair");
 export const removeSyncDevice = (id: string) => postSync<{ devices: SyncDevice[] }>(`/api/sync/devices/${encodeURIComponent(id)}/remove`);

@@ -1,9 +1,10 @@
 import {
-  ArrowLeft, Bot, ChevronRight, Coins, FileDiff, FolderOpen, GitFork, Info, Globe, Puzzle, ShieldAlert, Sparkles, Target, Terminal, Activity,
+  Archive, ArchiveRestore, ArrowLeft, Bot, PencilLine, Pin, PinOff, Tags, ChevronRight, Coins, FileDiff, FolderOpen, GitFork, Info, Globe, Puzzle, ShieldAlert, Sparkles, Target, Terminal, Activity,
 } from "lucide-react";
 import type { Task, Timeline } from "../types";
 import { ago, basename, compactNumber, DEPTH_LABEL, dirname, duration, TOOL_META } from "../format";
-import { StateIcon, StatusPill, ToolMark } from "./ui";
+import type { SessionAction } from "./TaskList";
+import { StateIcon, StatusPill, ToolMark, TagChip } from "./ui";
 import { TimelineView } from "./Timeline";
 import { SessionIntervention } from "./SessionIntervention";
 import type { DictationStatus } from "../dictation";
@@ -144,11 +145,13 @@ function FilesCard({ files, total }: { files: Task["files"]; total: number }) {
   );
 }
 
-export function TaskDetail({ task, timeline, now, connected, readOnly, messageLimit, voiceInput, parentTask, relatedTasks, onSelectRelated, openChat }: {
+export function TaskDetail({ task, timeline, now, connected, readOnly, messageLimit, voiceInput, parentTask, relatedTasks, onSelectRelated, openChat, onTag, onAction }: {
+  onTag: (tag: string) => void; onAction?: (task: Task, action: SessionAction) => void;
   task: Task; timeline: Live<Timeline>; now: number; connected: boolean; readOnly: boolean; messageLimit: UserMessageLimit;
   voiceInput?: DictationStatus;
   parentTask?: Task; relatedTasks: Task[]; onSelectRelated: (id: string) => void; openChat?: boolean;
 }) {
+  const title = task.meta?.alias || task.title;
   const selectedTimeline = timeline.data?.id === task.id ? timeline.data : undefined;
   const round = selectedTimeline?.roundStats;
   const details = selectedTimeline?.fileChanges;
@@ -167,19 +170,30 @@ export function TaskDetail({ task, timeline, now, connected, readOnly, messageLi
       <header className="detail-head">
         <ToolMark tool={task.tool} size={34} />
         <div className="dh-main">
-          <h2>{task.title}</h2>
+          <div className="dh-title">
+            <h2 title={task.title}>{title}</h2>
+            {onAction && <div className="detail-actions">
+              <button className="icon-btn" title={task.meta?.pinned ? "取消置顶" : "置顶会话"}
+                aria-pressed={!!task.meta?.pinned} onClick={() => onAction(task, "pin")}>{task.meta?.pinned ? <PinOff size={15} /> : <Pin size={15} />}</button>
+              <button className="icon-btn" title="重命名" onClick={() => onAction(task, "rename")}><PencilLine size={15} /></button>
+              <button className="icon-btn" title="编辑标签" onClick={() => onAction(task, "tags")}><Tags size={15} /></button>
+              <button className="icon-btn" title={task.meta?.archived ? "移出归档" : "归档会话"}
+                aria-pressed={!!task.meta?.archived} onClick={() => onAction(task, "archive")}>{task.meta?.archived ? <ArchiveRestore size={15} /> : <Archive size={15} />}</button>
+            </div>}
+          </div>
           <div className="dh-meta">
             <StatusPill status={task.status} />
             <span>{TOOL_META[task.tool].name} · {task.surface}</span>
             {task.deviceName && <span className={`task-device${task.deviceOnline === false ? " off" : ""}`}>{task.deviceName}{task.deviceReconnecting ? " · 重连中" : task.deviceOnline === false ? " · 离线" : task.deviceDataStale ? " · 数据待刷新" : ""}</span>}
             {task.cwd && <span className="dh-cwd" title={task.cwd}><FolderOpen size={12} />{task.cwd}</span>}
             {depth !== "full" && <span className={`depth depth-${depth}`} title="该任务能读到的数据深度">{DEPTH_LABEL[depth]}</span>}
+            {task.meta?.tags?.map(tag => <TagChip tag={tag} key={tag} onClick={() => onTag(tag)} />)}
             <span className="muted">更新于 {ago(task.updatedAt, now)}</span>
           </div>
           {parentTask && <button type="button" className="parent-session-link" title={parentTask.title}
             onClick={() => onSelectRelated(parentTask.id)}>
             <ArrowLeft size={14} aria-hidden="true" />
-            返回主会话<span className="parent-session-title">{parentTask.title}</span>
+            返回主会话<span className="parent-session-title">{parentTask.meta?.alias || parentTask.title}</span>
           </button>}
         </div>
       </header>
@@ -194,7 +208,7 @@ export function TaskDetail({ task, timeline, now, connected, readOnly, messageLi
               {relatedTasks.map(related => <li key={related.id}>
                 <button type="button" onClick={() => onSelectRelated(related.id)}>
                   <StatusPill status={related.status} />
-                  <span>{related.title}</span>
+                  <span>{related.meta?.alias || related.title}</span>
                   <time dateTime={new Date(related.updatedAt).toISOString()}>{ago(related.updatedAt, now)}</time>
                   <ChevronRight size={14} />
                 </button>
@@ -214,7 +228,7 @@ export function TaskDetail({ task, timeline, now, connected, readOnly, messageLi
           steps={selectedTimeline?.steps ?? []}
           truncated={selectedTimeline?.truncated ?? false}
           limitedByLength={selectedTimeline?.limitedByLength ?? false}
-          loading={timeline.loading}
+          loading={timeline.loading} error={task.deviceOnline === false ? "电脑离线，执行记录暂不可用" : timeline.error} retry={task.deviceOnline === false ? undefined : timeline.retry}
           now={now}
         />
       </div>

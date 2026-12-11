@@ -1,6 +1,6 @@
 import type { Snapshot, Step, Task, TaskStatus, Timeline, Tool, ToolId } from "./types";
 
-// 演示数据：后端不可用或 URL 带 ?demo 时使用。严格遵循接口约定。
+// 演示数据：仅 URL 带 ?demo 时使用。严格遵循接口约定。
 const T0 = Date.now();
 const ago = (s: number) => T0 - s * 1000;
 
@@ -134,7 +134,13 @@ const tools: Tool[] = [
 ];
 
 export function demoSnapshot(): Snapshot {
-  return { generatedAt: Date.now(), summarizer: { mode: "rules" }, tools, tasks };
+  return {
+    generatedAt: Date.now(), summarizer: { mode: "rules" }, tools, tasks,
+    quotas: {
+      codex: { weekly: { remainingPct: 64 }, fiveHour: { remainingPct: 38 }, updatedAt: Date.now() },
+      claude: { weekly: { remainingPct: 81 }, fiveHour: { remainingPct: 92 }, updatedAt: Date.now() },
+    },
+  };
 }
 
 const alignSteps: Step[] = [
@@ -146,6 +152,9 @@ const alignSteps: Step[] = [
   { id: "a9", kind: "agent", title: "启动子 Agent：核对相机内参文件格式", detail: "已返回 · 确认是列主序", state: "done", at: ago(230), durationMs: 41000, turnId: "t5" },
   { id: "a8", kind: "read", title: "查看 src/rgbd/align.py", detail: "第 60–120 行", state: "done", at: ago(250), durationMs: 30, paths: ["src/rgbd/align.py"], turnId: "t5" },
   { id: "a7", kind: "command", title: "搜索代码 \"extrinsic\"", detail: "命中 14 处 · 5 个文件", state: "done", at: ago(262), durationMs: 210, exitCode: 0, command: "rg -n \"extrinsic\" src tests", output: "src/rgbd/align.py:88:    pts = extrinsic @ pts\nsrc/rgbd/calib.py:41:def load_extrinsic(path):\n…", turnId: "t5" },
+  { id: "a7c", kind: "read", title: "读取标定文件", detail: "退出码 0 · 0 毫秒", state: "done", at: ago(270), durationMs: 0, paths: ["calib/cam0.yaml"], turnId: "t5" },
+  { id: "a7b", kind: "read", title: "读取标定文件", detail: "退出码 0 · 0 毫秒", state: "done", at: ago(272), durationMs: 0, paths: ["calib/cam1.yaml"], turnId: "t5" },
+  { id: "a7a", kind: "read", title: "读取标定文件", detail: "退出码 0 · 0 毫秒", state: "done", at: ago(275), durationMs: 0, paths: ["calib/depth.yaml"], turnId: "t5" },
   { id: "a6", kind: "command", title: "跑测试 pytest tests/test_align.py", detail: "退出码 1 · 2 个测试失败", state: "failed", at: ago(320), durationMs: 9100, exitCode: 1, command: "pytest tests/test_align.py -q", output: "FAILED tests/test_align.py::test_edge_offset - AssertionError: 6.21 > 1.0\nFAILED tests/test_align.py::test_roundtrip - AssertionError\n2 failed, 7 passed in 8.93s", turnId: "t5" },
   { id: "a5", kind: "plan", title: "更新计划 · 4 步", state: "done", at: ago(380), text: "1. 复现偏移并定位到变换代码\n2. 修正外参矩阵\n3. 回归测试\n4. 写修复说明", turnId: "t5" },
   { id: "a4", kind: "user", title: "你的请求", state: "done", at: ago(420), text: "深度图和彩色图对不齐，边缘偏移大概 6 个像素。查一下外参变换，修好后回归测试。", turnId: "t5" },

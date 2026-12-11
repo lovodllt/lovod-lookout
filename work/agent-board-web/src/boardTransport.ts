@@ -38,7 +38,7 @@ export async function boardFetch(path: string, init: RequestInit = {}, origin?: 
   const method = init.method ?? "GET";
   const headers = Object.fromEntries(new Headers(init.headers));
   // Android's HTTP client uses the same authenticated gateway and write contract as the web app.
-  if (method === "POST") headers.Origin = base;
+  if (method === "POST" || method === "PATCH") headers.Origin = base;
   const data = typeof init.body === "string" ? JSON.parse(init.body) : undefined;
   init.signal?.throwIfAborted();
   const result = await CapacitorHttp.request({

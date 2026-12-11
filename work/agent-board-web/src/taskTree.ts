@@ -45,6 +45,16 @@ export function buildTaskTree(tasks: Task[], recent: Task[]) {
     }
   }
 
+  // A pinned child promotes its thread without detaching it from the parent.
+  function prioritize(items: TaskBranch[]): boolean {
+    const pinned = new Set<TaskBranch>();
+    for (const item of items) {
+      if (prioritize(item.children) || item.task.meta?.pinned) pinned.add(item);
+    }
+    if (pinned.size) items.sort((a, b) => Number(pinned.has(b)) - Number(pinned.has(a)));
+    return pinned.size > 0;
+  }
+  prioritize(roots);
   return { roots, branches, parents };
 }
 
@@ -53,7 +63,7 @@ export function filterTaskTree(
 ): TaskBranch[] {
   function filter(branches: TaskBranch[], ancestorMatches: boolean): TaskBranch[] {
     return branches.flatMap(({ task, children }) => {
-      const matchesQuery = ancestorMatches || [task.title, task.headline, task.stage?.task, task.stage?.progress,
+      const matchesQuery = ancestorMatches || [task.title, task.meta?.alias, task.deviceName, task.sessionId, task.headline, task.stage?.task, task.stage?.progress,
         task.project, task.goal, task.cwd].some(value => value?.toLowerCase().includes(query));
       const matches = matchesQuery && eligible.has(task.id);
       const filteredChildren = filter(children, matchesQuery);

@@ -712,7 +712,7 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
         <small>{canConnect ? "查看对话并发指令" : "查看对话"}</small>
         <ArrowUpRight size={15} className="chat-entry-arrow" aria-hidden="true" />
       </button>
-      <ChatWindow open={open} tool={task.tool} title={task.title} onClose={() => setOpen(false)}
+      <ChatWindow open={open} tool={task.tool} title={task.meta?.alias || task.title} onClose={() => setOpen(false)}
         meta={<><StatusPill status={waitingForQuestion ? "needs-you" : task.status} /><span>{TOOL_META[task.tool].name} · {task.surface}</span></>}
         onCancel={event => {
           if (event.target !== event.currentTarget) {

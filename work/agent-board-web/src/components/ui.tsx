@@ -2,8 +2,10 @@ import {
   AlertTriangle, Bot, CheckCircle2, CircleDashed, CircleDot, Clock, Eye, FilePen, FileSearch,
   Globe, HelpCircle, ListChecks, MessageSquare, Puzzle, ShieldAlert, Terminal, User, XCircle,
 } from "lucide-react";
+import type React from "react";
 import type { StepKind, TaskStatus, ToolId } from "../types";
 import { STATUS_LABEL } from "../format";
+import { tagHue } from "../logic/meta";
 
 const toolIcon: Record<ToolId, string> = { codex: "openai", claude: "claude", gemini: "gemini", dsh: "deepseek" };
 
@@ -49,6 +51,17 @@ export function StateIcon({ state, size = 14 }: { state: "running" | "done" | "f
   if (state === "failed") return <XCircle size={size} className="c-failed" aria-label="失败" />;
   if (state === "pending") return <CircleDashed size={size} className="c-needs" aria-label="待处理" />;
   return <CheckCircle2 size={size} className="c-done" aria-label="完成" />;
+}
+
+export function TagChip({ tag, onRemove, onClick, active }: { tag: string; onRemove?: () => void; onClick?: () => void; active?: boolean }) {
+  const style = { "--tag-h": tagHue(tag) } as React.CSSProperties;
+  const body = <><span className="tag-hash">#</span>{tag}</>;
+  return (
+    <span className={`tag-chip${active ? " on" : ""}`} style={style}>
+      {onClick ? <button type="button" onClick={onClick} title={`筛选 #${tag}`}>{body}</button> : body}
+      {onRemove && <button type="button" className="tag-x" aria-label={`移除标签 ${tag}`} onClick={onRemove}>×</button>}
+    </span>
+  );
 }
 
 export { Eye };

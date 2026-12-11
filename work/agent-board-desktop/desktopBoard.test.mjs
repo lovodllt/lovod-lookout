@@ -227,3 +227,52 @@ test('desktop cancels disconnected browser requests and clears completed deadlin
   await new Promise(resolve => setTimeout(resolve, 160));
   assert.equal(signal.aborted, false);
 });
+
+test('desktop forwards detail validators and only allows same-origin metadata PATCH', async t => {
+  const hub = 'http://127.0.0.1:4781';
+  const path = '/api/v2/tasks/local%7Ccodex%3Atest';
+  const requests = [];
+  const board = await openDesktopBoard('http://127.0.0.1:4780', () => undefined, async (url, options) => {
+    requests.push({ url, origin: options.headers.Origin, action: options.headers['x-agent-lookout-action'],
+      method: options.method, body: options.body && await new Response(options.body).text() });
+    if (options.method === 'PATCH') return Response.json({ meta: { pinned: true } });
+    return new Response(null, { status: options.headers['If-None-Match'] === 'W/"detail"' ? 304 : 200, headers: { ETag: 'W/"detail"' } });
+  }, { hub });
+  t.after(board.close);
+  const edit = { method: 'PATCH', body: '{"pinned":true}', headers: {
+    Origin: board.origin, 'Content-Type': 'application/json', 'X-Agent-Lookout-Action': 'board-session-meta',
+  } };
+  const base = board.origin + path;
+  assert.equal((await fetch(base + '/messages', edit)).status, 403);
+  assert.equal((await fetch(base + '/meta', { ...edit, headers: { Origin: 'https://elsewhere.invalid' } })).status, 403);
+  assert.equal((await fetch(base + '/meta', edit)).status, 200);
+  assert.deepEqual(requests, [{ url: hub + path + '/meta', origin: hub, action: 'board-session-meta', method: 'PATCH', body: edit.body }]);
+  for (const suffix of ['/timeline?maxBytes=64000', '/messages?limit=5']) {
+    const response = await fetch(base + suffix, { headers: { 'If-None-Match': 'W/"detail"' } });
+    assert.equal(response.status, 304);
+    assert.equal(response.headers.get('etag'), 'W/"detail"');
+  }
+});
+
+test('paired desktop uses the hub identity to read and edit local task labels', async t => {
+  const collector = 'http://127.0.0.1:4780';
+  const paired = { id: 'pc', origin: 'https://hub.example' };
+  const task = { id: 'codex:test', title: 'Original' };
+  const meta = { alias: 'Shared', updatedAt: 5 };
+  const board = await openDesktopBoard(collector, () => paired, async (url, options) => {
+    if (options.method === 'PATCH') return Response.json({ url, body: await new Response(options.body).text() });
+    if (url.startsWith(collector)) return Response.json({ tasks: [task], tools: [] });
+    return Response.json({ devices: [{ id: 'pc' }], capabilities: { sessionMeta: true }, tools: [],
+      tasks: [{ ...task, id: 'pc|' + task.id, deviceId: 'pc', meta }] });
+  });
+  t.after(board.close);
+  const read = async () => (await fetch(board.origin + '/api/v2/snapshot')).json();
+  await read();
+  const snapshot = await read();
+  assert.equal(snapshot.capabilities.sessionMeta, true);
+  assert.deepEqual(snapshot.tasks[0].meta, meta);
+  const result = await fetch(board.origin + '/api/v2/tasks/codex%3Atest/meta', {
+    method: 'PATCH', headers: { Origin: board.origin }, body: '{}',
+  });
+  assert.deepEqual(await result.json(), { url: paired.origin + '/api/v2/tasks/pc%7Ccodex%3Atest/meta', body: '{}' });
+});

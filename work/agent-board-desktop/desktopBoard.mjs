@@ -64,8 +64,12 @@ function combine(snapshot, connection, synced) {
   })), { ...device, online: true, reconnecting: undefined, stale: undefined, quotas: snapshot.quotas, launchers: snapshot.launchers,
     collectorBuild: snapshot.collectorBuild, syncReportOnline: online ? device.online ?? false : undefined }];
   const quotas = Object.assign({}, ...devices.map(item => item.quotas));
+  // A paired desktop displays its own live collector, but the hub owns the shared labels.
+  const shared = remote?.capabilities?.sessionMeta;
+  const localMeta = new Map(remote?.tasks.filter(task => task.deviceId === device.id).map(task => [task.id, task.meta]));
   const tasks = [
-    ...snapshot.tasks.map(task => ({ ...task, deviceId: device.id, deviceName: device.name, deviceOnline: true })),
+    ...snapshot.tasks.map(task => ({ ...task, deviceId: device.id, deviceName: device.name, deviceOnline: true,
+      meta: shared ? localMeta.get(device.id + '|' + task.id) : task.meta })),
     ...(remote?.tasks.filter(task => task.deviceId !== device.id) ?? []).map(task => ({
       ...task, deviceOnline: online && task.deviceOnline !== false,
       deviceReconnecting: ((reconnecting && task.deviceOnline !== false) || (recent && task.deviceReconnecting)) || undefined,
@@ -76,7 +80,7 @@ function combine(snapshot, connection, synced) {
     const local = tools.get(tool.id);
     tools.set(tool.id, local ? { ...local, surfaces: [...new Set([...local.surfaces, ...tool.surfaces])] } : tool);
   }
-  return { ...snapshot, devices, tasks, tools: [...tools.values()],
+  return { ...snapshot, devices, tasks, capabilities: { ...snapshot.capabilities, sessionMeta: !!shared && online }, tools: [...tools.values()],
     quotas: Object.keys(quotas).length ? quotas : undefined, syncStatus, syncLastSeen: synced.lastSeen,
     hubBuild: remote?.hubBuild, syncIssue: synced.issue };
 }
@@ -135,13 +139,14 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
         json(response, 403, { error: '请在桌面看板内操作。' });
         return;
       }
-      const post = incoming.method === 'POST';
-      if ((post && incoming.headers.origin !== origin) || (!post && incoming.method !== 'GET' && incoming.method !== 'HEAD')) {
+      const meta = incoming.method === 'PATCH' && /^\/api\/v2\/tasks\/[^/]+\/meta$/.test(url.pathname);
+      const write = incoming.method === 'POST' || meta;
+      if ((write && incoming.headers.origin !== origin) || (!write && incoming.method !== 'GET' && incoming.method !== 'HEAD')) {
         json(response, 403, { error: '请在桌面看板内操作。' });
         return;
       }
       if (hub && !url.pathname.startsWith('/api/')) {
-        if (post) json(response, 404, { error: '页面不存在。' });
+        if (write) json(response, 404, { error: '页面不存在。' });
         else await serveFrontend(frontend, url.pathname, incoming.method, response);
         return;
       }
@@ -159,12 +164,13 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
       const taskId = /^\/api\/v2\/tasks\/([^/]+)\//.exec(url.pathname)?.[1];
       const launchTarget = /^\/api\/v2\/session-launch\/([^/]+)\/(codex|gemini|claude|dsh)$/.exec(url.pathname);
       const localLaunch = !hub && launchTarget && launchTarget[1] === (connection?.id ?? 'local');
-      const remote = url.pathname.startsWith('/api/sync/') || (taskId && decodeURIComponent(taskId).includes('|')) || (launchTarget && !localLaunch);
+      const pairedMeta = meta && !hub && connection && taskId && !decodeURIComponent(taskId).includes('|');
+      const remote = pairedMeta || url.pathname.startsWith('/api/sync/') || (taskId && decodeURIComponent(taskId).includes('|')) || (launchTarget && !localLaunch);
       const destination = hub ?? (remote ? connection?.origin : collector);
       failure = remote ? '同步主机暂时不可用。' : '本机看板暂时不可用。';
       if (!destination) { json(response, 503, { error: failure }); return; }
       const headers = {};
-      if (post) {
+      if (write) {
         headers.Origin = destination;
         headers['Sec-Fetch-Site'] = 'same-origin';
         for (const name of ['content-type', 'x-agent-lookout-action', 'x-board-settings', 'x-board-sync']) {
@@ -172,13 +178,15 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
         }
       }
       const snapshot = incoming.method === 'GET' && url.pathname === '/api/v2/snapshot';
-      if (snapshot && typeof incoming.headers['if-none-match'] === 'string') headers['If-None-Match'] = incoming.headers['if-none-match'];
+      const conditional = snapshot || (incoming.method === 'GET' && /^\/api\/v2\/tasks\/[^/]+\/(timeline|messages)$/.test(url.pathname));
+      if (conditional && typeof incoming.headers['if-none-match'] === 'string') headers['If-None-Match'] = incoming.headers['if-none-match'];
       deadline = requestDeadline(requestTimeout, client.signal);
-      const forwardedPath = localLaunch ? '/api/v2/session-launch/local/' + launchTarget[2] : url.pathname;
+      const forwardedPath = pairedMeta ? '/api/v2/tasks/' + encodeURIComponent(connection.id + '|' + decodeURIComponent(taskId)) + '/meta'
+        : localLaunch ? '/api/v2/session-launch/local/' + launchTarget[2] : url.pathname;
       const result = await request(destination + forwardedPath + url.search, {
         method: incoming.method, headers, redirect: 'error', signal: deadline.signal,
         // Keep fetch cancellation on the stream adapter instead of its async-iterator wrapper.
-        ...(post ? {
+        ...(write ? {
           body: Readable.toWeb(incoming, { strategy: { highWaterMark: incoming.readableHighWaterMark, size: chunk => chunk.length } }),
           duplex: 'half',
         } : {}),
@@ -187,7 +195,7 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
         const value = result.headers.get(name);
         if (value) response.setHeader(name, value);
       }
-      if (snapshot) for (const name of ['etag', snapshotTimesHeader]) {
+      if (conditional) for (const name of ['etag', snapshotTimesHeader]) {
         const value = result.headers.get(name);
         if (value) response.setHeader(name, value);
       }

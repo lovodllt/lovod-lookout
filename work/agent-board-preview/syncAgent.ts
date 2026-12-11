@@ -10,7 +10,7 @@ import { lookoutBuild } from './buildInfo.mjs';
 import {
   boardOrigin, canMigrateSyncUrl, compactSnapshot, DEFAULT_BOARD_ORIGIN, requestTask, syncHeartbeat, syncReconnectDelay,
   SYNC_DEVICE_REMOVED, SYNC_HEARTBEAT_MS, SYNC_PAIRING_REJECTED, SYNC_RECONNECTING_MS,
-  SYNC_MAX_FRAME, SYNC_POLL_MS, SYNC_SOCKET_PATH, SyncError, type BoardReply, type BoardRequest,
+  SYNC_DEFLATE, SYNC_MAX_FRAME, SYNC_POLL_MS, SYNC_SOCKET_PATH, SyncError, type BoardReply, type BoardRequest,
 } from './syncProtocol.ts';
 
 type Registration = { url: string; id: string; secret: string };
@@ -68,7 +68,7 @@ process.once('SIGTERM', () => close(0));
 async function startLocal() {
   if (board !== DEFAULT_BOARD_ORIGIN) return;
   try {
-    await fetch(board + '/api/v2/snapshot', { signal: AbortSignal.timeout(2000) });
+    await fetch(board + '/api/v2/snapshot', { headers: { 'Accept-Encoding': 'identity' }, signal: AbortSignal.timeout(2000) });
     return;
   } catch (error) {
     if ((error as { cause?: { code?: string } }).cause?.code !== 'ECONNREFUSED') return;
@@ -99,7 +99,7 @@ function errorReply(error: unknown): BoardReply {
 function connectHub() {
   if (stopped) return;
   const ws = new WebSocket(endpoint, {
-    maxPayload: SYNC_MAX_FRAME, perMessageDeflate: false, handshakeTimeout: 12_000,
+    maxPayload: SYNC_MAX_FRAME, perMessageDeflate: SYNC_DEFLATE, handshakeTimeout: 12_000,
     ...(tailscale && url.protocol === 'https:' ? { createConnection: tailscaleTransport } : {}),
   });
   socket = ws;
@@ -116,7 +116,7 @@ function connectHub() {
   async function report() {
     if (ws.readyState !== WebSocket.OPEN) return;
     try {
-      const response = await fetch(board + '/api/v2/snapshot', { signal: AbortSignal.timeout(3000) });
+      const response = await fetch(board + '/api/v2/snapshot', { headers: { 'Accept-Encoding': 'identity' }, signal: AbortSignal.timeout(3000) });
       if (response.ok) {
         const snapshot = { ...compactSnapshot(await response.json()), connectorBuild };
         if (ws.readyState === WebSocket.OPEN && ws.bufferedAmount === 0) {
@@ -137,7 +137,7 @@ function connectHub() {
   ws.on('open', () => {
     upgraded = true;
     ws.send(JSON.stringify({ type: 'hello', id: saved?.id, secret: saved?.secret, code: saved ? undefined : pairCode, name: label,
-      snapshotRefresh: true }));
+      snapshotRefresh: true }), { compress: false });
   });
   ws.on('message', async raw => {
     try {

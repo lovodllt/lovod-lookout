@@ -5,6 +5,11 @@ export const DEFAULT_BOARD_ORIGIN = 'http://127.0.0.1:4780';
 export const SYNC_SOCKET_PATH = '/api/sync/agent';
 export const SYNC_MAX_BODY = 12 * 1024 * 1024;
 export const SYNC_MAX_FRAME = 18 * 1024 * 1024;
+// Separate compression contexts per message keep small control frames cheap and independent.
+export const SYNC_DEFLATE = {
+  serverNoContextTakeover: true, clientNoContextTakeover: true,
+  threshold: 1024, concurrencyLimit: 4, zlibDeflateOptions: { level: 3 },
+};
 export const SYNC_POLL_MS = 2400;
 export const SYNC_ONLINE_MS = 17_000;
 export const SYNC_RECONNECTING_MS = 30_000;
@@ -94,7 +99,7 @@ export async function requestTask(origin: string, request: BoardRequest, signal?
   if ((!route && !localLaunch) || (request.method !== 'GET' && (request.method !== 'POST' || (!localLaunch && route?.detail !== 'messages')))) {
     throw new SyncError(404, '未识别的会话操作。');
   }
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = { 'Accept-Encoding': 'identity' };
   if (request.method === 'POST') {
     if (typeof request.body !== 'string' || Buffer.byteLength(request.body) > (localLaunch ? SESSION_LAUNCH_BODY_LIMIT : SYNC_MAX_BODY)) throw new SyncError(413, '消息太大。');
     Object.assign(headers, {

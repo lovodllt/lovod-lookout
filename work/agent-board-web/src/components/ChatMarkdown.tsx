@@ -1,13 +1,42 @@
 import { useRef, useState, type HTMLAttributes, type ImgHTMLAttributes } from "react";
 import { Check, Copy, ImageIcon } from "lucide-react";
-import Markdown, { type Components, type ExtraProps } from "react-markdown";
+import Markdown, { MarkdownHooks, type Components, type ExtraProps } from "react-markdown";
+import type { Element, Root } from "hast";
+import type { VFile } from "vfile";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import remarkBreaks from "remark-breaks";
-import rehypeKatex from "rehype-katex";
-import rehypeHighlight from "rehype-highlight";
 import chatEmphasis from "./chatEmphasis";
-import "katex/dist/katex.min.css";
+
+// Load renderers from parsed code nodes, so shell variables and quoted delimiters stay cheap.
+function formatBlocks() {
+  return async (tree: Root, file: VFile) => {
+    let math = false;
+    let highlight = false;
+    function scan(parent: Root | Element) {
+      for (const node of parent.children) {
+        if (node.type !== "element") continue;
+        if (node.tagName !== "code") { scan(node); continue; }
+        const classes = node.properties.className;
+        if (!Array.isArray(classes)) continue;
+        if (classes.includes("language-math")) math = true;
+        else if (classes.some(name => String(name).startsWith("language-"))) highlight = true;
+      }
+    }
+    scan(tree);
+    // A missing optional chunk should leave a readable code block, including when offline.
+    const [formula, code] = await Promise.all([
+      math ? import("./chatMath").catch(() => undefined) : undefined,
+      highlight ? import("./chatHighlight").catch(() => undefined) : undefined,
+    ]);
+    formula?.default(tree, file);
+    code?.default(tree, file);
+  };
+}
+
+const standard = [remarkGfm, remarkMath, chatEmphasis];
+const withBreaks = [...standard, remarkBreaks];
+const optionalBlocks = [formatBlocks];
 
 function CodeBlock({ node, children }: HTMLAttributes<HTMLPreElement> & ExtraProps) {
   const pre = useRef<HTMLPreElement>(null);
@@ -59,8 +88,11 @@ const components: Components = {
 };
 
 export default function ChatMarkdown({ text, preserveLines, textOnly }: { text: string; preserveLines: boolean; textOnly?: boolean }) {
+  const props = { skipHtml: true, disallowedElements: textOnly ? ["img"] : undefined, components,
+    remarkPlugins: preserveLines ? withBreaks : standard, children: text };
   return <div className="chat-text chat-markdown">
-    <Markdown skipHtml disallowedElements={textOnly ? ["img"] : undefined} components={components} remarkPlugins={preserveLines ? [remarkGfm, remarkMath, chatEmphasis, remarkBreaks] : [remarkGfm, remarkMath, chatEmphasis]}
-      rehypePlugins={[rehypeKatex, [rehypeHighlight, { detect: false }]]}>{text}</Markdown>
+    {/\$|`{3}|~{3}/.test(text)
+      ? <MarkdownHooks {...props} rehypePlugins={optionalBlocks} fallback={textOnly ? null : text} />
+      : <Markdown {...props} />}
   </div>;
 }

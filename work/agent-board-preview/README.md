@@ -18,7 +18,7 @@ node --experimental-transform-types --test work/agent-board-preview/*.test.ts
 nohup setsid -f node --experimental-transform-types work/agent-board-preview/server.ts > /tmp/agent-board.log 2>&1 < /dev/null
 curl -fsS http://127.0.0.1:4780/api/v2/snapshot
 # 将 :id 替换为 encodeURIComponent(task.id) 的值。
-curl -fsS 'http://127.0.0.1:4780/api/v2/tasks/:id/timeline?limit=150'
+curl -fsS 'http://127.0.0.1:4780/api/v2/tasks/:id/timeline?maxBytes=262144'
 ```
 
 - 后端继续监听 `127.0.0.1:4780`。

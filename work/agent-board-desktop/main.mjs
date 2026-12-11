@@ -289,7 +289,7 @@ async function start() {
     await readPairing();
     agent = connector([]);
   } catch {}
-  desktopBoard = await openDesktopBoard(collectorOrigin, () => pairedDevice, fetch, { hub: localHub, frontend });
+  desktopBoard = await openDesktopBoard(collectorOrigin, () => pairedDevice, fetch, { hub: localHub, frontend, stateDirectory });
   localOrigin = desktopBoard.origin;
   writeLog('桌面看板 ' + localOrigin + '\n');
 

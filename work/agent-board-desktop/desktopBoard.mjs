@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { readFile } from 'node:fs/promises';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { hostname } from 'node:os';
 import { extname, join } from 'node:path';
@@ -85,7 +86,26 @@ function combine(snapshot, connection, synced) {
     hubBuild: remote?.hubBuild, syncIssue: synced.issue };
 }
 
-export async function openDesktopBoard(collector, paired, request = fetch, { hub, frontend, requestTimeout = 20_000 } = {}) {
+async function preferredPort(file) {
+  try {
+    const { port } = JSON.parse(await readFile(file, 'utf8'));
+    if (Number.isInteger(port) && port >= 1024 && port <= 65535) return port;
+  } catch { /* First launch or unreadable preference. */ }
+  return 0;
+}
+
+async function rememberPort(file, port) {
+  const temp = file + '.' + randomUUID() + '.tmp';
+  try {
+    await writeFile(temp, JSON.stringify({ port }), { flag: 'wx', mode: 0o600 });
+    await rename(temp, file);
+  } catch {
+    await rm(temp, { force: true }).catch(() => {});
+    console.warn('[desktop-board] 无法保存桌面端口，下次启动可能会更换地址。');
+  }
+}
+
+export async function openDesktopBoard(collector, paired, request = fetch, { hub, frontend, stateDirectory, requestTimeout = 20_000 } = {}) {
   let origin;
   let state;
 
@@ -212,8 +232,20 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
       deadline?.clear();
     }
   });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  origin = 'http://127.0.0.1:' + server.address().port;
+  const file = stateDirectory && join(stateDirectory, 'desktop-port.json');
+  const preferred = file ? await preferredPort(file) : 0;
+  async function listen(port) {
+    server.listen(port, '127.0.0.1');
+    await once(server, 'listening');
+  }
+  try { await listen(preferred); }
+  catch (error) {
+    if (!preferred || !['EADDRINUSE', 'EACCES'].includes(error.code)) throw error;
+    await listen(0);
+  }
+  // Only our own successful bind determines the window origin, never the preference itself.
+  const { port } = server.address();
+  origin = 'http://127.0.0.1:' + port;
+  if (file && port !== preferred) await rememberPort(file, port);
   return { origin, close: () => { server.closeAllConnections(); server.close(); } };
 }

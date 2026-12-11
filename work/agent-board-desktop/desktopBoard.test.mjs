@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -275,4 +275,60 @@ test('paired desktop uses the hub identity to read and edit local task labels', 
     method: 'PATCH', headers: { Origin: board.origin }, body: '{}',
   });
   assert.deepEqual(await result.json(), { url: paired.origin + '/api/v2/tasks/pc%7Ccodex%3Atest/meta', body: '{}' });
+});
+
+test('desktop keeps its loopback origin on relaunch and replaces an occupied port without contacting it', async t => {
+  const stateDirectory = await mkdtemp(join(tmpdir(), 'lookout-port-'));
+  const file = join(stateDirectory, 'desktop-port.json');
+  const readPort = async () => JSON.parse(await readFile(file, 'utf8')).port;
+  const start = () => openDesktopBoard('http://127.0.0.1:4780', () => undefined,
+    async () => new Response('our desktop'), { stateDirectory });
+  t.after(() => rm(stateDirectory, { recursive: true, force: true }));
+  const first = await start();
+  const preferred = Number(new URL(first.origin).port);
+  first.close();
+  assert.equal(await readPort(), preferred);
+  if (process.platform !== 'win32') assert.equal((await stat(file)).mode & 0o777, 0o600);
+  const second = await start();
+  second.close();
+  assert.equal(second.origin, first.origin);
+
+  let calls = 0;
+  const other = createServer((_request, response) => { calls++; response.end('different service'); });
+  other.listen(preferred, '127.0.0.1');
+  await once(other, 'listening');
+  t.after(() => other.close());
+  const fallback = await start();
+  try {
+    assert.notEqual(fallback.origin, first.origin);
+    assert.equal(await readPort(), Number(new URL(fallback.origin).port));
+    assert.equal(await (await fetch(fallback.origin)).text(), 'our desktop');
+    assert.equal(calls, 0);
+  } finally { fallback.close(); }
+  const next = await start();
+  next.close();
+  assert.equal(next.origin, fallback.origin);
+});
+
+test('invalid or unwritable desktop preferences never override a successful loopback bind', async t => {
+  const stateDirectory = await mkdtemp(join(tmpdir(), 'lookout-port-invalid-'));
+  t.after(() => rm(stateDirectory, { recursive: true, force: true }));
+  const file = join(stateDirectory, 'desktop-port.json');
+  const start = () => openDesktopBoard('http://127.0.0.1:4780', () => undefined,
+    async () => new Response('ok'), { stateDirectory });
+  for (const invalid of ['{', '{"port":65536}', '{"port":"https://other.invalid"}', '{"port":80}']) {
+    await writeFile(file, invalid);
+    const board = await start();
+    board.close();
+    const saved = JSON.parse(await readFile(file, 'utf8'));
+    assert.ok(saved.port >= 1024 && saved.port <= 65535);
+    assert.equal(board.origin, 'http://127.0.0.1:' + saved.port);
+  }
+  await rm(file);
+  await mkdir(file);
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const board = await start();
+  t.after(board.close);
+  assert.equal(await (await fetch(board.origin)).text(), 'ok');
+  assert.equal(warnings.mock.callCount(), 1);
 });

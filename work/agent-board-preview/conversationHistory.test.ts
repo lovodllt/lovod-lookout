@@ -59,4 +59,6 @@ test('full DSH history reads multiple compressed frames', async () => {
   ]);
   const projected = await readConversationLog(memoryFile(bytes), 'deepseek-harness', true);
   assert.deepEqual(parseDsh(projected.text, false, null).conversation?.map(item => item.text), ['第一条', '答复']);
+  const smallReads = { ...memoryFile(bytes), read: async (offset: number) => bytes.subarray(offset, offset + 13) };
+  assert.deepEqual(await readConversationLog(smallReads, 'deepseek-harness', true), projected);
 });

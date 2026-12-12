@@ -1,5 +1,5 @@
 import { createInterface } from 'node:readline';
-import { Readable } from 'node:stream';
+import { Readable, type Transform } from 'node:stream';
 import * as zlib from 'node:zlib';
 import type { OpenFile } from '../agent-lookout/src/collector/files/readOnlyIo.ts';
 import type { SourceId } from '../agent-lookout/src/core/sessions/session.ts';
@@ -33,16 +33,45 @@ function carriesConversation(source: SourceId, line: string): boolean {
 /** Visit each transcript line and report whether the stream ended in an incomplete frame. */
 export async function scanLogLines(file: OpenFile, compressed: boolean, visit: (line: string) => void) {
   const size = file.info.size;
-  const sourceBytes = Readable.from((async function* () {
-    for (let offset = 0; offset < size; offset += 256 * 1024) {
-      const bytes = await file.read(offset, Math.min(256 * 1024, size - offset));
-      if (!bytes.length) break;
-      yield Buffer.from(bytes);
+  const zip = zlib as typeof zlib & { createZstdDecompress?: () => Transform & { bytesWritten: number } };
+  if (compressed && !zip.createZstdDecompress) return true;
+  async function* bytes() {
+    let offset = 0;
+    let data: Buffer = Buffer.alloc(0);
+    const read = async () => {
+      data = Buffer.from(await file.read(offset, Math.min(256 * 1024, size - offset)));
+      if (!data.length) throw new Error('Transcript changed during read');
+      offset += data.length;
+    };
+    while (data.length || offset < size) {
+      if (!data.length) await read();
+      if (!compressed) { yield data; data = Buffer.alloc(0); continue; }
+      // Node may stop decoding at the first frame in a chunk. Keep the unused suffix,
+      // including a partial next frame, and feed it into a fresh decoder.
+      const decoder = zip.createZstdDecompress!();
+      let consumed = 0;
+      const feed = async () => {
+        try {
+          while (data.length) {
+            const start = decoder.bytesWritten;
+            await new Promise<void>((resolve, reject) => decoder.write(data, error => error ? reject(error) : resolve()));
+            const count = decoder.bytesWritten - start;
+            consumed += count;
+            data = data.subarray(count);
+            if (data.length || offset >= size) break;
+            await read();
+          }
+          decoder.end();
+        } catch (error) { decoder.destroy(error as Error); }
+      };
+      const writing = feed();
+      try { yield* decoder; }
+      finally { decoder.destroy(); }
+      await writing;
+      if (!consumed) throw new Error('Could not decode transcript frame');
     }
-  })());
-  const zip = zlib as typeof zlib & { createZstdDecompress?: () => NodeJS.ReadWriteStream };
-  if (compressed && !zip.createZstdDecompress) { sourceBytes.destroy(); return true; }
-  const input = compressed ? sourceBytes.compose(zip.createZstdDecompress!()) : sourceBytes;
+  }
+  const input = Readable.from(bytes());
   const lines = createInterface({ input, crlfDelay: Infinity });
   let clipped = false;
   try {

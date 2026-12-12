@@ -197,6 +197,16 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const syncStatus = data?.syncStatus;
   const syncAge = data?.syncLastSeen ? ` · 最后同步 ${ago(data.syncLastSeen, now)}` : "";
   const collab = useDelegations(!readOnly && !snap.error && (DEMO || !!data?.capabilities?.delegations), page === "collaboration" || page === "home" || sessions);
+  const knownReviews = useRef<Map<string, number> | undefined>(undefined);
+  useEffect(() => {
+    if (!collab.enabled || collab.loading || collab.error) return;
+    const latest = new Map(collab.items.filter(item => item.status === "delivered").map(item => [item.id, item.revision]));
+    const previous = knownReviews.current;
+    knownReviews.current = latest;
+    if (!previous || page === "collaboration" || !notifications?.preferences?.enabled || !notifications.preferences.completed) return;
+    const arrived = [...latest].filter(([id, revision]) => previous.has(id) ? previous.get(id)! < revision : true);
+    if (arrived.length) setFeedback({ message: `有 ${arrived.length} 项协作结果待验收` });
+  }, [collab.items, collab.enabled, collab.loading, collab.error, page, notifications]);
   const canSeeDevices = !DEMO && !readOnly && (devices || onConnectionSettings);
   const syncIssue = data?.syncIssue || snap.error;
   const actualDevice = devices?.some(item => item.id === device) ? device : "all";
@@ -577,6 +587,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
           <section className="detail-pane">
             {selected && <button type="button" className="mobile-back" title="返回会话列表" aria-label="返回会话列表" onClick={() => { setMobileDetail(false); setSelectedId(null); }}><ArrowLeft size={18} /></button>}
             {selected ? <TaskDetail onDelegate={collab.enabled ? () => setDelegate({ from: selected }) : undefined} key={selected.id} task={selected} timeline={timeline} now={now} messageLimit={preferences.userMessageLimit}
+              handoffs={!readOnly ? { collab, tasks: meta.tasks, openTask } : undefined}
               voiceInput={voiceInput} onTag={tag => searchTasks("#" + tag)} onAction={canEdit ? organize : undefined}
               openChat={openedLaunch === selected.id}
               parentTask={parentTask} relatedTasks={selectedBranch?.children.map(branch => branch.task) ?? []} onSelectRelated={selectTask}

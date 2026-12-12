@@ -3,7 +3,8 @@ import { ChevronDown, X, Zap } from "lucide-react";
 import type { SessionModel, ToolId } from "../types";
 import { ToolMark } from "./ui";
 
-export function ChatWindow({ open, tool, title, meta, children, onClose, onCancel, closeDisabled }: {
+export function ChatWindow({ open, tool, title, meta, actions, children, onClose, onCancel, closeDisabled }: {
+  actions?: ReactNode;
   open: boolean; tool: ToolId; title: string; meta?: ReactNode; children: ReactNode;
   onClose: () => void; onCancel?: (event: SyntheticEvent<HTMLDialogElement>) => void; closeDisabled?: boolean;
 }) {
@@ -27,6 +28,7 @@ export function ChatWindow({ open, tool, title, meta, children, onClose, onCance
           <h2 id={titleId} title={title}>{title}</h2>
           {meta && <div>{meta}</div>}
         </div>
+        {actions}
         <button type="button" className="icon-btn chat-close" aria-label="关闭会话窗口" disabled={closeDisabled} onClick={onClose}><X size={19} /></button>
       </header>
       {children}

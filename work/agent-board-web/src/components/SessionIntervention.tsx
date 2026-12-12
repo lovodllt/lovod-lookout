@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
-import { ArrowDown, ArrowUp, ArrowUpRight, ChevronRight, Ellipsis, FileText, ImageIcon, MessageSquareText, Mic, Plus, Square, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpRight, ChevronRight, Ellipsis, FileText, ImageIcon, MessageSquareText, Mic, Plus, Square, Workflow, X } from "lucide-react";
+import { outgoingHandoffs } from "../logic/delegation";
+import { HandoffLink, SessionHandoffs, type HandoffContext } from "./SessionHandoffs";
 import { archiveSessionImage, cancelQueuedMessage, checkSessionReceipt, MessageRequestError, readEarlierMessages, selectSessionModel, selectSessionServiceTier, sendSessionMessage, steerQueuedMessage, useSessionMessages } from "../api";
 import { ANDROID, loadBoardImage } from "../boardTransport";
 import { useSessionDraft } from "../sessionDraft";
@@ -161,7 +163,8 @@ function mergeConversation(earlier: ConversationEntry[], latest: ConversationEnt
   return [...new Map([...earlier, ...latest].map(entry => [entry.id, entry])).values()];
 }
 
-export function SessionIntervention({ task, connected, readOnly, messageLimit, voiceInput, openInitially = false }: {
+export function SessionIntervention({ task, connected, readOnly, messageLimit, voiceInput, openInitially = false, handoffs, onDelegate }: {
+  handoffs?: HandoffContext; onDelegate?: () => void;
   task: Task; connected: boolean; readOnly: boolean; messageLimit: UserMessageLimit; voiceInput?: DictationStatus; openInitially?: boolean;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
@@ -176,6 +179,9 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
   const localVoiceActive = useRef(false);
   const desktopDictationUsed = useRef(false);
   const [open, setOpen] = useState(openInitially);
+  const [showHandoffs, setShowHandoffs] = useState(false);
+  const outgoing = handoffs ? outgoingHandoffs(handoffs.collab.items, task) : [];
+  const resultLink = outgoing.length > 0 && <HandoffLink items={outgoing} show={() => setShowHandoffs(true)} />;
   const [showLatest, setShowLatest] = useState(false);
   const { value: savedDraft, ready: draftReady, failed: draftSaveFailed, save: saveDraft } = useSessionDraft(task.id);
   const draft = savedDraft.text;
@@ -705,7 +711,10 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
         {canConnect && <small>支持发送指令</small>}
         <ArrowUpRight size={15} className="chat-entry-arrow" aria-hidden="true" />
       </button>
+      {resultLink}
       <ChatWindow open={open} tool={task.tool} title={task.meta?.alias || task.title} onClose={() => setOpen(false)}
+        actions={onDelegate && <button type="button" className="icon-btn" title="从此会话派单" aria-label="从聊天窗口派单"
+          onClick={onDelegate}><Workflow size={17} /></button>}
         meta={<><StatusPill status={waitingForQuestion ? "needs-you" : task.status} /><span>{TOOL_META[task.tool].name} · {task.surface}</span></>}
         onCancel={event => {
           if (event.target !== event.currentTarget) {
@@ -744,6 +753,7 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
                   onQueueMenu={menu ? event => showQueueMenu(event, receipt) : undefined} />;
               })}
             </ol>
+            {resultLink}
           </div>
           {showLatest && <button type="button" className="chat-jump" onClick={scrollToLatest}><ArrowDown size={14} />回到最新</button>}
         </div>
@@ -846,6 +856,15 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
             onClick={() => void updateQueuedMessage(queueReceipt, "cancel")}>取消排队</button>}
         </div>}
       </ChatWindow>
+      {showHandoffs && handoffs && <SessionHandoffs context={handoffs} items={outgoing} draft={draft}
+        onClose={() => setShowHandoffs(false)} onQuote={canDraft && draftReady && !pendingId && !busy && !recordingVoice && !startingDictation ?
+          value => {
+            updateDraft(value);
+            follow.current = true;
+            setShowHandoffs(false);
+            setOpen(true);
+            requestAnimationFrame(() => textarea.current?.focus());
+          } : undefined} />}
     </>
   );
 }

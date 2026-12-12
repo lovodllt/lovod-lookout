@@ -71,6 +71,22 @@ export function quotedInstruction(text: string, entries: ConversationEntry[]) {
       entry.text.trim().split("\n").map(line => "> " + line).join("\n"))].join("\n\n");
 }
 
+/** Always match the device-qualified source, even on the original desktop. */
+export function outgoingHandoffs(items: Delegation[], task: Task) {
+  const source = qualifiedId(task);
+  const rank = (row: Delegation) => row.status === "delivered" ? 0 : row.status === "verified" ? 2 : 1;
+  return items.filter(item => item.fromTaskId === source && item.status !== "cancelled")
+    .sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);
+}
+
+export function appendHandoffResult(draft: string, item: Delegation) {
+  if (!item.deliverable || !["delivered", "verified"].includes(item.status)) return draft;
+  const header = [item.title, item.toTitle, item.toDevice].filter(Boolean).join(" · ");
+  const block = "【协作结果】" + header + "\n" + item.deliverable.split("\n").map(line => "> " + line).join("\n");
+  if (draft.includes(block)) return draft;
+  return draft ? draft + "\n\n" + block : block;
+}
+
 /** 与会话窗口同一规则：这些客户端支持从看板直接发送指令。 */
 export function canMessage(task: Pick<Task, "tool" | "surface" | "deviceOnline">) {
   if (task.deviceOnline === false) return false;

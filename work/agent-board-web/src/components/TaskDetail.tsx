@@ -7,6 +7,7 @@ import type { SessionAction } from "./TaskList";
 import { StateIcon, StatusPill, ToolMark, TagChip } from "./ui";
 import { TimelineView } from "./Timeline";
 import { SessionIntervention } from "./SessionIntervention";
+import type { HandoffContext } from "./SessionHandoffs";
 import type { DictationStatus } from "../dictation";
 import type { Live } from "../api";
 import type { UserMessageLimit } from "../sessionPreferences";
@@ -145,7 +146,8 @@ function FilesCard({ files, total }: { files: Task["files"]; total: number }) {
   );
 }
 
-export function TaskDetail({ onDelegate, task, timeline, now, connected, readOnly, messageLimit, voiceInput, parentTask, relatedTasks, onSelectRelated, openChat, onTag, onAction }: {
+export function TaskDetail({ onDelegate, handoffs, task, timeline, now, connected, readOnly, messageLimit, voiceInput, parentTask, relatedTasks, onSelectRelated, openChat, onTag, onAction }: {
+  handoffs?: HandoffContext;
   onDelegate?: () => void; onTag: (tag: string) => void; onAction?: (task: Task, action: SessionAction) => void;
   task: Task; timeline: Live<Timeline>; now: number; connected: boolean; readOnly: boolean; messageLimit: UserMessageLimit;
   voiceInput?: DictationStatus;
@@ -204,7 +206,8 @@ export function TaskDetail({ onDelegate, task, timeline, now, connected, readOnl
       <div className="detail-body">
         <div className="overview">
           <NowCard task={task} turn={newestRound?.turn ?? task.turn} now={now} />
-          <SessionIntervention task={task} connected={connected} readOnly={readOnly} messageLimit={messageLimit} voiceInput={voiceInput} openInitially={openChat} />
+          <SessionIntervention task={task} connected={connected} readOnly={readOnly} messageLimit={messageLimit}
+            voiceInput={voiceInput} openInitially={openChat} handoffs={handoffs} onDelegate={onDelegate} />
           {relatedTasks.length > 0 && <details className="card related-sessions-card">
             <summary><GitFork size={14} />关联会话 <span>{relatedTasks.length}</span><ChevronRight size={14} className="related-sessions-disclosure" /></summary>
             <ul className="related-sessions">

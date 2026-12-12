@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { approvalOf, messageOf, qualifiedId, quotedInstruction, sessionMatch, sessionSearch, targetState } from "../src/logic/delegation.ts";
+import { appendHandoffResult, approvalOf, messageOf, outgoingHandoffs, qualifiedId, quotedInstruction, sessionMatch, sessionSearch, targetState } from "../src/logic/delegation.ts";
 import { pageFromURL } from "../src/logic/workspace.ts";
 
 test("hub and paired views address one target using the same ID", () => {
@@ -49,4 +49,21 @@ test("only explicitly selected text is added to the instruction", () => {
   const text = quotedInstruction("复查", [{ role: "assistant", text: "第一行\n第二行", images: ["private"] }]);
   assert.match(text, /引用来源会话的 AI 回复\n> 第一行\n> 第二行/);
   assert.doesNotMatch(text, /private/);
+});
+
+test("show returned work only in its original device and prioritize items awaiting review", () => {
+  const task = { deviceId: "win", id: "codex:1" };
+  const row = { fromTaskId: "win|codex:1", status: "verified", updatedAt: 4 };
+  const pending = { ...row, status: "delivered", updatedAt: 1 };
+  const rows = [row, { ...row, fromTaskId: "linux|codex:1" }, { ...row, status: "cancelled" }, pending];
+  assert.deepEqual(outgoingHandoffs(rows, task), [pending, row]);
+  assert.deepEqual(outgoingHandoffs(rows, { ...task, id: row.fromTaskId }), [pending, row]);
+});
+
+test("returning a result keeps the current draft and skips duplicate or rejected results", () => {
+  const row = { title: "复查", toDevice: "Windows", deliverable: "一\n二", status: "delivered" };
+  const draft = appendHandoffResult("原草稿", row);
+  assert.equal(draft, "原草稿\n\n【协作结果】复查 · Windows\n> 一\n> 二");
+  assert.equal(appendHandoffResult(draft, row), draft);
+  assert.equal(appendHandoffResult("", { ...row, status: "rejected" }), "");
 });

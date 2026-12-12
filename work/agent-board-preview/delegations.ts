@@ -31,9 +31,10 @@ const required = (value: unknown, max: number) => {
 };
 const optional = (value: unknown, max: number) => value == null || value === '' ? undefined : required(value, max);
 function message(row: Entry) {
-  return [`【协作任务】${row.title}`, row.instruction,
+  const title = row.instruction.split('\n', 1)[0] === row.title ? '【协作任务】' : `【协作任务】${row.title}`;
+  return [title, row.instruction,
     row.acceptanceCriteria && '验收标准\n' + row.acceptanceCriteria,
-    row.reviewNote && '修改意见\n' + row.reviewNote, '完成后请概括结果和验证情况。'].filter(Boolean).join('\n\n');
+    row.reviewNote && '修改意见\n' + row.reviewNote, '请简报结论、验证证据和未解决的问题。'].filter(Boolean).join('\n\n');
 }
 
 export function createDelegations(statePath?: string) {

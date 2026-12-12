@@ -102,6 +102,13 @@ test('only one concurrent dispatch is sent, and only its own completed receipt m
   assert.equal(retry.deliverable, undefined);
 });
 
+test('an automatic title does not repeat the shared objective in outgoing prompts', async t => {
+  const { call, draft } = harness(t);
+  const saved = await call('', { ...draft, instruction: draft.title + '\n\n你的分工\n独立复测' });
+  assert.equal(saved.message.split(draft.title).length, 2);
+  assert.match(saved.message, /独立复测/);
+});
+
 test('offline or unsupported targets are blocked, and lost responses cannot silently resend', async t => {
   const { ctx, calls, call, draft, act, response } = harness(t);
   await call('', draft);

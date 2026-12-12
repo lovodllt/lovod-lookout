@@ -27,9 +27,10 @@ export function qualifiedId(task: Pick<Task, "deviceId" | "id">) {
 }
 
 export function messageOf(item: Pick<Delegation, "message" | "title" | "instruction" | "acceptanceCriteria" | "reviewNote">) {
-  return item.message ?? [`【协作任务】${item.title}`, item.instruction,
+  const title = item.instruction.split("\n", 1)[0] === item.title ? "【协作任务】" : `【协作任务】${item.title}`;
+  return item.message ?? [title, item.instruction,
     item.acceptanceCriteria && "验收标准\n" + item.acceptanceCriteria,
-    item.reviewNote && "修改意见\n" + item.reviewNote, "完成后请概括结果和验证情况。"].filter(Boolean).join("\n\n");
+    item.reviewNote && "修改意见\n" + item.reviewNote, "请简报结论、验证证据和未解决的问题。"].filter(Boolean).join("\n\n");
 }
 
 export function sessionSearch(query: string) {
@@ -100,6 +101,12 @@ export function appendHandoffResult(draft: string, item: Delegation) {
   const block = "【协作结果】" + header + "\n" + item.deliverable.split("\n").map(line => "> " + line).join("\n");
   if (draft.includes(block)) return draft;
   return draft ? draft + "\n\n" + block : block;
+}
+
+export function leaderDraft(draft: string, items: Delegation[]) {
+  const next = items.reduce(appendHandoffResult, draft);
+  const prompt = "请汇总以上成员的结果，列出一致结论、分歧和仍需验证的事项。";
+  return next === draft || draft.includes(prompt) ? next : next + "\n\n" + prompt;
 }
 
 export function localCodex(task: Pick<Task, "tool" | "surface">) {

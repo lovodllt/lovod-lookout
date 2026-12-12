@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { appendHandoffResult, approvalOf, messageOf, outgoingHandoffs, qualifiedId, quotedInstruction, sessionCode, sessionMatch, sessionSearch, targetState } from "../src/logic/delegation.ts";
 import { pageFromURL } from "../src/logic/workspace.ts";
-import { distinctAssignments, memberInstruction } from "../src/logic/delegation.ts";
+import { distinctAssignments, leaderDraft, memberInstruction } from "../src/logic/delegation.ts";
 
 test("hub and paired views address one target using the same ID", () => {
   assert.equal(qualifiedId({ id: "codex:1" }), "local|codex:1");
@@ -86,4 +86,10 @@ test("returning a result keeps the current draft and skips duplicate or rejected
   assert.equal(draft, "原草稿\n\n【协作结果】复查 · Windows\n> 一\n> 二");
   assert.equal(appendHandoffResult(draft, row), draft);
   assert.equal(appendHandoffResult("", { ...row, status: "rejected" }), "");
+  const other = { ...row, deliverable: "另一个意见", status: "verified", toDevice: "Linux" };
+  const combined = leaderDraft(draft, [row, other, { ...row, status: "rejected", deliverable: "无效结果" }]);
+  assert.ok(combined.startsWith(draft));
+  assert.match(combined, /另一个意见.*分歧/s);
+  assert.doesNotMatch(combined, /无效结果/);
+  assert.equal(leaderDraft(combined, [row, other]), combined);
 });

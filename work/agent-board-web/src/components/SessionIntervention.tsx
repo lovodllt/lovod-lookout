@@ -10,18 +10,10 @@ import { CONVERSATION_PAGE_USERS, type UserMessageLimit } from "../sessionPrefer
 import { StatusPill, ToolMark } from "./ui";
 import { ChatText } from "./ChatText";
 import { ChatWindow, ModelControls } from "./ChatWindow";
+import { receiptLabel } from "../logic/workspace";
 import { SessionQuestion } from "./SessionQuestion";
 import { attachmentAccept, draftMessage, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_DRAFT_LENGTH, readDraftAttachment, type DraftAttachment } from "./chatDraft";
 
-const receiptLabels: Record<SessionMessage["state"], string> = {
-  sending: "正在发送", queued: "看板已排队", steered: "已引导本轮", processing: "等待原会话确认", completed: "本轮已完成",
-  interrupted: "本轮已中止", rejected: "发送失败", unconfirmed: "送达待确认", deleted: "已删除",
-};
-function receiptLabel(receipt: SessionMessage) {
-  if (receipt.state === "queued" && receipt.queueId) return "原客户端已排队";
-  if (receipt.state === "processing" && (receipt.deliveryConfirmed || receipt.conversationMessageId)) return "原客户端已收到";
-  return receiptLabels[receipt.state];
-}
 const timeLabel = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const LOCAL_RECEIPTS = 20;
 type OutgoingRequest = Parameters<typeof sendSessionMessage>[1];
@@ -709,7 +701,7 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
       }}>
         <MessageSquareText size={16} />
         <span>会话窗口</span>
-        <small>{canConnect ? "查看对话并发指令" : "查看对话"}</small>
+        {canConnect && <small>支持发送指令</small>}
         <ArrowUpRight size={15} className="chat-entry-arrow" aria-hidden="true" />
       </button>
       <ChatWindow open={open} tool={task.tool} title={task.meta?.alias || task.title} onClose={() => setOpen(false)}

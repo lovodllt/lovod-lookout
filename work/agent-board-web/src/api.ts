@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { newDiagnostics, recordSample } from "./logic/workspace";
 import { detailReader, pollDelay } from "./logic/poll";
 import { demoSnapshot, demoTimeline } from "./mock";
 import { ANDROID, boardFetch } from "./boardTransport";
 import { readSyncSnapshot, SyncResponseError, type SyncSnapshotCache } from "../../agent-board-desktop/snapshotFetch.mjs";
 import type { CodexQuestionAnswer, ConversationEntry, MessageAction, SessionLaunchOptions, SessionLaunchReceipt, SessionMessage, SessionMessages, SessionMeta, Snapshot, SyncDevice, Timeline, ToolId } from "./types";
 
-export const DEMO = !ANDROID && new URLSearchParams(location.search).has("demo");
+const params = new URLSearchParams(location.search);
+export const DEMO = ANDROID ? params.get("demo") === "preview" : params.has("demo");
 const POLL_MS = 3000;
 const SUMMARIZER_SETTINGS = "/api/v2/settings/summarizer";
 
@@ -116,19 +118,36 @@ function usePoll<T>(key: string | null, load: (signal: AbortSignal) => Promise<T
 
 export function useSnapshot() {
   const cache = useRef<SyncSnapshotCache<Snapshot>>(undefined);
-  return usePoll("snapshot", async signal => {
+  const [diagnostics, setDiagnostics] = useState(newDiagnostics);
+  const live = usePoll("snapshot", async signal => {
     if (DEMO) return demoSnapshot();
-    const result = await readSyncSnapshot<Snapshot>(headers => boardFetch("/api/v2/snapshot", {
-      headers, signal: withTimeout(20_000, signal), cache: "no-store",
-    }), cache.current).catch(error => {
+    const start = performance.now();
+    let status: number | undefined;
+    const sample = (snapshot?: Snapshot, error?: string) => {
+      const timing = { at: Date.now(), ms: Math.round(performance.now() - start), status, error };
+      setDiagnostics(prev => recordSample(prev, timing, snapshot));
+    };
+    try {
+      const result = await readSyncSnapshot<Snapshot>(async headers => {
+        const response = await boardFetch("/api/v2/snapshot", {
+          headers, signal: withTimeout(20_000, signal), cache: "no-store",
+        });
+        status = response.status;
+        return response;
+      }, cache.current);
       signal.throwIfAborted();
-      if (error instanceof SyncResponseError) throw error;
-      throw new Error(error instanceof DOMException && error.name === "TimeoutError" ? "读取看板超时。" : "请检查网络和看板服务是否在线。");
-    });
-    signal.throwIfAborted();
-    cache.current = result;
-    return result.snapshot;
+      cache.current = result;
+      sample(result.snapshot);
+      return result.snapshot;
+    } catch (error) {
+      signal.throwIfAborted();
+      const detail = error instanceof SyncResponseError ? error.message :
+        error instanceof DOMException && error.name === "TimeoutError" ? "读取看板超时。" : "请检查网络和看板服务是否在线。";
+      sample(undefined, detail);
+      throw new Error(detail);
+    }
   });
+  return { ...live, diagnostics };
 }
 
 export function useTimeline(id: string | null, maxBytes: number): Live<Timeline> {
@@ -140,6 +159,12 @@ export function useTimeline(id: string | null, maxBytes: number): Live<Timeline>
 }
 
 const messagesUrl = (id: string) => `/api/v2/tasks/${encodeURIComponent(id)}/messages`;
+
+export async function latestReceipt(id: string, signal: AbortSignal) {
+  const result = await getJson<SessionMessages>(messagesUrl(id) + "?limit=1", withTimeout(12_000, signal));
+  return result.messages.reduce<SessionMessage | undefined>((latest, item) =>
+    !latest || item.at > latest.at ? item : latest, undefined);
+}
 
 export function useSessionMessages(id: string | null, limit: number, active: boolean) {
   const read = useMemo(() => detailReader<SessionMessages>(boardFetch), []);

@@ -1,5 +1,5 @@
 import { Layers, Plug, ChevronRight, Settings2, MessageSquarePlus } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { SubscriptionQuota, TaskStatus, Tool, ToolId } from "../types";
 import { STATUS_ORDER, STATUS_LABEL, TOOL_META } from "../format";
@@ -8,7 +8,8 @@ import { StatusDot, ToolMark } from "./ui";
 type Props = {
   tools: (Tool & { unreadFailureCount: number })[];
   quotas?: Partial<Record<ToolId, SubscriptionQuota>>;
-  selected: ToolId | "all";
+  selected?: ToolId | "all";
+  children?: ReactNode;
   onSelect: (t: ToolId | "all") => void;
   onNewSession?: (tool: ToolId) => void;
   onSettings?: () => void;
@@ -45,7 +46,7 @@ function StackBar({ counts }: { counts: Record<TaskStatus, number> }) {
   );
 }
 
-export function Sidebar({ tools, quotas, selected, onSelect, onNewSession, onSettings, onSessionSettings, apiEnabled }: Props) {
+export function Sidebar({ children, tools, quotas, selected, onSelect, onNewSession, onSettings, onSessionSettings, apiEnabled }: Props) {
   const [menu, setMenu] = useState<{ tool: ToolId; x: number; y: number; opener: HTMLButtonElement }>();
   useEffect(() => {
     if (!menu) return;
@@ -68,7 +69,8 @@ export function Sidebar({ tools, quotas, selected, onSelect, onNewSession, onSet
   }, {} as Record<TaskStatus, number>);
 
   return (
-    <nav className="sidebar" aria-label="AI 工具">
+    <aside className="sidebar" aria-label="AI 工具">
+      {children}
       <div className="side-title">AI 工具</div>
       <button className={`tool-item${selected === "all" ? " active" : ""}`} aria-label="全部工具" aria-pressed={selected === "all"} onClick={() => onSelect("all")}>
         <span className="toolmark tm-all"><Layers size={14} /></span>
@@ -147,6 +149,6 @@ export function Sidebar({ tools, quotas, selected, onSelect, onNewSession, onSet
             <MessageSquarePlus size={15} aria-hidden="true" />新建会话
           </button>
         </div>, document.body)}
-    </nav>
+    </aside>
   );
 }

@@ -135,7 +135,17 @@ const tools: Tool[] = [
 
 export function demoSnapshot(): Snapshot {
   return {
-    generatedAt: Date.now(), summarizer: { mode: "rules" }, tools, tasks,
+    generatedAt: Date.now(), summarizer: { mode: "rules" }, tools,
+    devices: [
+      { id: "linux", name: "Linux 工作站", local: true, online: true, lastSeen: Date.now() },
+      { id: "win", name: "Windows 笔记本", local: false, online: true, lastSeen: Date.now() - 2000 },
+    ],
+    tasks: tasks.map(task => {
+      const local = task.tool === "codex" || task.tool === "claude";
+      return { ...task, deviceId: local ? "linux" : "win", deviceName: local ? "Linux 工作站" : "Windows 笔记本",
+        deviceOnline: true, turnOutcome: task.id === "codex:demo-idle" ? "done" : task.turnOutcome,
+        project: task.id === "dsh:demo-q" ? "rgbd-pipeline" : task.project };
+    }),
     quotas: {
       codex: { weekly: { remainingPct: 64 }, fiveHour: { remainingPct: 38 }, updatedAt: Date.now() },
       claude: { weekly: { remainingPct: 81 }, fiveHour: { remainingPct: 92 }, updatedAt: Date.now() },
@@ -168,6 +178,9 @@ export function demoTimeline(id: string): Timeline {
   const t = tasks.find((x) => x.id === id);
   const steps: Step[] = [];
   if (t?.waiting) steps.push({ id: id + "-w", kind: "approval", title: t.waiting.reason === "permission" ? "等待批准" : "等待回答", detail: t.waiting.text, state: "pending", at: t.statusSince ?? T0 });
+  if (t?.waiting?.reason === "question" && t.waiting.text && !t.lastMessage) {
+    steps.push({ id: id + "-question", kind: "message", title: "AI 提问", text: t.waiting.text, state: "done", at: t.statusSince ?? T0 });
+  }
   if (t?.current) steps.push(t.current);
   if (t?.lastMessage) steps.push({ id: id + "-m", kind: "message", title: "AI 回复", state: "done", at: t.lastMessage.at, text: t.lastMessage.text });
   if (t?.goal) steps.push({ id: id + "-u", kind: "user", title: "你的请求", state: "done", at: t.turn?.startedAt ?? T0, text: t.goal });

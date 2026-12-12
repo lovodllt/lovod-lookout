@@ -1,16 +1,19 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Archive, ArrowLeft, Link2, Pin, RefreshCw, X, Monitor, Moon, Search, Sun, WifiOff, Sparkles, Radar } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Archive, ArrowLeft, Link2, LogOut, Plus, Settings2, ChevronRight, Pin, RefreshCw, X, Monitor, Moon, Search, Sun, WifiOff, Sparkles, Radar } from "lucide-react";
 import { DEMO, useSnapshot, useTimeline } from "./api";
+import { Workspace, WorkspaceNav, useWorkspace } from "./components/Workspace";
+import { hasFailure, pageFromURL, type Page } from "./logic/workspace";
 import { useAppearance } from "./useAppearance";
 import { useSessionMeta } from "./useSessionMeta";
 import { SessionMetaDialog, type MetaEditMode } from "./components/SessionMetaDialog";
 import { matchesTags, splitQuery } from "./logic/meta";
 import type { SyncDevice, Task, TaskStatus, ToolId } from "./types";
-import { ago, STATUS_LABEL, STATUS_ORDER } from "./format";
+import { ago, STATUS_LABEL, STATUS_ORDER, TOOL_META } from "./format";
 import { Sidebar } from "./components/Sidebar";
 import { TaskList, type SessionAction } from "./components/TaskList";
 import { TaskDetail } from "./components/TaskDetail";
-import { StatusDot } from "./components/ui";
+import { Modal } from "./components/Modal";
+import { StatusDot, ToolMark } from "./components/ui";
 import { ApiSettings } from "./components/ApiSettings";
 import { SyncDevices } from "./components/SyncDevices";
 import { SessionSettings } from "./components/SessionSettings";
@@ -68,6 +71,9 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const [edit, setEdit] = useState<{ task: Task; mode: MetaEditMode }>();
   const [shelf, setShelf] = useState<"current" | "pinned" | "archived">("current");
   const now = useNow();
+  const [feedback, setFeedback] = useState<{ message: string }>();
+  const [refreshing, setRefreshing] = useState(false);
+  const lastRefresh = useRef<number | undefined>(undefined);
   const appearance = useAppearance();
   const { theme, setMode } = appearance;
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -78,9 +84,13 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const [voiceStatusError, setVoiceStatusError] = useState(false);
   const [preferences, setPreferences] = useState(readSessionPreferences);
   const [devicesOpen, setDevicesOpen] = useState(false);
+  const [chooseTool, setChooseTool] = useState(false);
   const [launchTool, setLaunchTool] = useState<ToolId>();
   const [waitingForLaunch, setWaitingForLaunch] = useState<string>();
   const [openedLaunch, setOpenedLaunch] = useState<string>();
+  const [page, setPage] = useState(() => pageFromURL(new URLSearchParams(location.search)));
+  const [project, setProject] = useState<string>();
+  const sessions = page === "sessions";
   const [device, setDevice] = useState("all");
   const [compact, setCompact] = useState(() => matchMedia("(max-width: 820px)").matches);
   const [mobileDetail, setMobileDetail] = useState(() => new URLSearchParams(location.search).has("task"));
@@ -93,10 +103,16 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const [collapsedBranches, setCollapsedBranches] = useState(() => new Set<string>());
   const [viewedFailures, setViewedFailures] = useState(readViewedFailures);
 
-  useAndroidNotices(snap.data, notifications);
+  useAndroidNotices(DEMO ? undefined : snap.data, notifications);
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = window.setTimeout(() => setFeedback(undefined), 1900);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
 
   useEffect(() => {
     let current = true;
+    if (ANDROID && DEMO) { setNotifications({ available: false }); return; }
     setNotificationsError(false);
     function refreshNotifications() {
       void readNotifications().then(status => {
@@ -113,6 +129,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   }, [sessionSettingsOpen]);
 
   useEffect(() => window.lookoutNotices?.onOpen(taskId => {
+    setPage("sessions");
     setShelf("current");
     setDevice("all");
     setTool("all");
@@ -137,9 +154,9 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   }, [viewedFailures]);
 
   const markFailureViewed = useCallback((task: Task) => {
-    if (task.status !== "failed") return;
+    if (!hasFailure(task)) return;
     const at = failureAt(task);
-    if (!DEMO) void window.lookoutFailureAcknowledgements?.mark(task.id, at).catch(() => { /* The browser still stores this acknowledgement. */ });
+    if (!DEMO && task.status === "failed") void window.lookoutFailureAcknowledgements?.mark(task.id, at).catch(() => { /* The browser still stores this acknowledgement. */ });
     setViewedFailures(current => {
       if (current.get(task.id) === at) return current;
       return new Map(current).set(task.id, at);
@@ -174,8 +191,11 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const canSeeDevices = !DEMO && !readOnly && (devices || onConnectionSettings);
   const syncIssue = data?.syncIssue || snap.error;
   const actualDevice = devices?.some(item => item.id === device) ? device : "all";
-  const launchDevices: SyncDevice[] = (devices ?? [{ id: "local", name: "本机", online: !snap.error, local: true, launchers: data?.launchers }])
-    .filter(candidate => candidate.online && launchTool && candidate.launchers?.includes(launchTool));
+  const available: SyncDevice[] = (devices ?? [{ id: "local", name: "本机", online: !snap.error, local: true, launchers: data?.launchers }])
+    .filter(candidate => candidate.online && !candidate.stale && !candidate.awaitingSnapshot);
+  const launchers = [...new Set(available.flatMap(candidate => candidate.launchers ?? []))].filter(id => Object.hasOwn(TOOL_META, id));
+  const canLaunch = !readOnly && !snap.error && !DEMO && launchers.length > 0;
+  const launchDevices = available.filter(candidate => launchTool && candidate.launchers?.includes(launchTool));
   const byDevice = useMemo(() => meta.tasks.filter(task => actualDevice === "all" || task.deviceId === actualDevice),
     [meta.tasks, actualDevice]);
   const allDeviceTasks = useMemo(() => byDevice.filter(task => !!task.meta?.archived === (shelf === "archived")), [byDevice, shelf]);
@@ -183,6 +203,9 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const deviceTasks = useMemo(() => allDeviceTasks.filter(task => shelf === "pinned" ? task.meta?.pinned
     : shelf === "archived" || task.meta?.pinned || sessionIsVisible(task, minute * 60_000, preferences.historyDays)),
     [allDeviceTasks, shelf, minute, preferences.historyDays]);
+  const workspaceTasks = useMemo(() => meta.tasks.filter(t => !t.meta?.archived &&
+    (t.meta?.pinned || sessionIsVisible(t, minute * 60_000, preferences.historyDays))), [meta.tasks, minute, preferences.historyDays]);
+  const workspace = useWorkspace(workspaceTasks, data, now, !!snap.error);
   const canEdit = !readOnly && !snap.error && (DEMO || meta.synced);
   const pinCount = byDevice.filter(task => task.meta?.pinned && !task.meta.archived).length;
   const archiveCount = byDevice.filter(task => task.meta?.archived).length;
@@ -199,21 +222,44 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
     if (!canEdit || meta.saving) return;
     meta.clearError();
     if (action === "tags" || action === "rename") setEdit({ task, mode: action });
-    else void meta.update(task, action === "pin" ? { pinned: !task.meta?.pinned } : { archived: !task.meta?.archived });
+    else void meta.update(task, action === "pin" ? { pinned: !task.meta?.pinned } : { archived: !task.meta?.archived }).then(saved => {
+      if (saved) setFeedback({ message: action === "pin" ? (task.meta?.pinned ? "已取消置顶" : "会话已置顶")
+        : (task.meta?.archived ? "已移出归档" : "会话已归档") });
+    });
+  }
+  function goTo(next: Page, task?: Task, push = true) {
+    if (push && next !== page && !ANDROID) history.pushState(null, "", location.href);
+    setPage(next);
+    setTool("all");
+    setDevice("all");
+    setShelf(task?.meta?.archived ? "archived" : "current");
+    setStatusFilter(task ? "all" : "live");
+    setQuery("");
+    setOpenedLaunch(undefined);
+    setLinkedId(task?.id ?? null);
+    setSelectedId(task?.id ?? null);
+    setMobileDetail(!!task);
+  }
+  function openTask(task: Task, chat = false) {
+    goTo("sessions", task);
+    selectTask(task.id);
+    if (chat) setOpenedLaunch(task.id);
   }
   function searchTasks(value: string) {
+    if (!sessions) goTo("sessions");
     setQuery(value);
     setSelectedId(null);
     setMobileDetail(false);
     if (value.trim()) setCollapsedBranches(current => current.size ? new Set() : current);
   }
   function showStatus(value: StatusFilter) {
+    if (!sessions) goTo("sessions");
     setSelectedId(null);
     setStatusFilter(value);
     setMobileDetail(false);
   }
   const unreadFailures = useMemo(() => new Set(deviceTasks.filter(task =>
-    task.status === "failed" && viewedFailures.get(task.id) !== failureAt(task)).map(task => task.id)), [deviceTasks, viewedFailures]);
+    hasFailure(task) && viewedFailures.get(task.id) !== failureAt(task)).map(task => task.id)), [deviceTasks, viewedFailures]);
   const tree = useMemo(() => buildTaskTree(allDeviceTasks, deviceTasks), [allDeviceTasks, deviceTasks]);
   const filteredLists = useMemo(() => {
     const { text: search, tags } = splitQuery(query);
@@ -239,6 +285,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
 
   const sessionStarted = useCallback((taskId: string) => {
     setLaunchTool(undefined);
+    setPage("sessions");
     setShelf("current");
     setDevice("all");
     setTool("all");
@@ -261,7 +308,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
 
   // Direct links and desktop notifications can point into the archive.
   useEffect(() => {
-    if (!data) return;
+    if (!data || !sessions) return;
     if (linkedId) {
       const target = byDevice.find(task => task.id === linkedId);
       setLinkedId(null);
@@ -276,21 +323,40 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
       if (compact) { setMobileDetail(false); setSelectedId(null); }
       else setSelectedId(navigation[0]?.id ?? null);
     }
-  }, [navigation, selectedId, tree.branches, data, compact, mobileDetail, linkedId, byDevice]);
+  }, [navigation, selectedId, tree.branches, data, compact, mobileDetail, linkedId, byDevice, sessions]);
 
   useEffect(() => {
     const u = new URL(location.href);
-    if (selectedId && (!compact || mobileDetail)) u.searchParams.set("task", selectedId);
+    if (page === "home") u.searchParams.delete("view");
+    else u.searchParams.set("view", page);
+    if (sessions && selectedId && (!compact || mobileDetail)) u.searchParams.set("task", selectedId);
     else u.searchParams.delete("task");
     history.replaceState(null, "", u);
-  }, [selectedId, compact, mobileDetail]);
+  }, [page, sessions, selectedId, compact, mobileDetail]);
+
+  useEffect(() => {
+    const restore = () => {
+      const params = new URLSearchParams(location.search);
+      const id = params.get("task");
+      goTo(pageFromURL(params), id ? meta.tasks.find(t => t.id === id) : undefined, false);
+    };
+    window.addEventListener("popstate", restore);
+    return () => window.removeEventListener("popstate", restore);
+  }, [meta.tasks]);
 
   // j/k 键盘切换
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (settingsOpen || e.altKey || e.ctrlKey || e.metaKey || document.querySelector('dialog[open], [role="menu"]')
+      if (settingsOpen || document.querySelector('dialog[open], [role="menu"]')
         || (e.target instanceof HTMLElement && e.target.closest("input, textarea, select, [contenteditable]"))) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        document.querySelector<HTMLInputElement>("#q")?.select();
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === "/") { e.preventDefault(); document.getElementById("q")?.focus(); return; }
+      if (!sessions) return;
       if (e.key !== "j" && e.key !== "k" && e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
       let anchorId = selectedId;
       let i = navigation.findIndex(task => task.id === anchorId);
@@ -308,7 +374,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [navigation, selectedId, settingsOpen, tree.parents, markFailureViewed]);
+  }, [navigation, selectedId, settingsOpen, tree.parents, markFailureViewed, sessions]);
 
   const selectedBranch = selectedId ? tree.branches.get(selectedId) : undefined;
   const selected: Task | undefined = selectedBranch?.task;
@@ -319,7 +385,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
     media.addEventListener("change", resize);
     return () => media.removeEventListener("change", resize);
   }, []);
-  const timeline = useTimeline((compact && !mobileDetail) || selected?.deviceOnline === false ? null : selected?.id ?? null, preferences.timelineKiB * BYTES_PER_KIB);
+  const timeline = useTimeline(!sessions || (compact && !mobileDetail) || selected?.deviceOnline === false ? null : selected?.id ?? null, preferences.timelineKiB * BYTES_PER_KIB);
 
   function selectTask(id: string) {
     const task = tree.branches.get(id)?.task;
@@ -347,7 +413,19 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
     });
   }
 
+  const sampleAt = snap.diagnostics.samples.at(-1)?.at ?? snap.at;
+  useEffect(() => {
+    if (!refreshing || sampleAt === lastRefresh.current) return;
+    const timer = window.setTimeout(() => {
+      setRefreshing(false);
+      setFeedback({ message: snap.error ? "刷新失败，保留上次数据" : DEMO ? "演示已刷新" : "已收到最新快照" });
+    }, 320);
+    return () => window.clearTimeout(timer);
+  }, [refreshing, sampleAt, snap.error]);
   function refresh() {
+    if (refreshing) return;
+    lastRefresh.current = sampleAt;
+    setRefreshing(true);
     snap.retry();
     timeline.retry?.();
   }
@@ -369,8 +447,14 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
     return { ...tool, counts, unreadFailureCount };
   }), [data, deviceTasks, unreadFailures]);
 
+  const nav = <WorkspaceNav page={page} onPage={goTo} alerts={workspace.incidents.length} issue={workspace.issue} />;
+  const desk = <Workspace page={page} onPage={goTo} tasks={workspaceTasks} onNew={canLaunch ? () => setChooseTool(true) : undefined} data={data} now={now} days={preferences.historyDays}
+    diagnostics={snap.diagnostics} refreshing={refreshing} error={snap.error} at={snap.at} refresh={refresh} manage={canSeeDevices ? () => setDevicesOpen(true) : undefined}
+    state={workspace} project={project} setProject={name => { if (page === "home") workspace.setProjectSearch(""); setProject(name); }} open={openTask} markRead={task => { markFailureViewed(task); setFeedback({ message: "已标为已读" }); }} unread={unreadFailures}
+    editTags={canEdit ? task => organize(task, "tags") : undefined} />;
+
   return (
-    <div className={onConnectionSettings ? "app app-android" : "app"}>
+    <div className={onConnectionSettings ? "app app-android" : "app"} data-page={page} data-detail={sessions && mobileDetail && !!selected}>
       <header className="topbar">
         <div className="brand"><Radar size={21} /><span>lovod Lookout</span>{DEMO && <small>演示</small>}</div>
         <div className="kpis">
@@ -397,18 +481,20 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
               <Sparkles size={12} />{summaryLabel}
             </span>
           )}
-          <button className={`live${snap.error || syncStatus === "offline" ? " off" : ""}`} title={syncIssue || "立即刷新看板"} onClick={refresh}>
+          <button className={`live${snap.error || syncStatus === "offline" ? " off" : ""}`} title={syncIssue || "立即刷新看板"} aria-busy={refreshing} disabled={refreshing} onClick={refresh}>
             {snap.error ? <><WifiOff size={14} />连接异常</>
               : syncStatus === "offline" ? <><WifiOff size={14} />远程离线{syncAge}</>
               : syncStatus === "reconnecting" ? <>远程重连中{syncAge}</>
               : syncStatus === "connecting" ? "连接中"
               : DEMO ? "演示数据" : <><i />{waitingForLaunch ? "正在同步新会话…" : snap.at ? `${ago(snap.at, now)}同步` : "连接中"}</>}
-            <RefreshCw size={12} />
+            <RefreshCw size={12} className={refreshing ? "spinning" : undefined} />
           </button>
           {canSeeDevices && <button className="icon-btn sync-top-entry" type="button" onClick={() => setDevicesOpen(true)} title="设备管理" aria-label="设备管理" aria-haspopup="dialog">
-            <Monitor size={16} /><strong>设备管理</strong>{devices && <span>{devices.filter(item => item.online).length}/{devices.length}</span>}
+            <Monitor size={16} />{devices && <span>{devices.filter(item => item.online).length}/{devices.length}</span>}
           </button>}
-          {onConnectionSettings && <button type="button" className="icon-btn connection-entry" onClick={onConnectionSettings}
+          {compact && !sessions && <button type="button" className="icon-btn compact-settings" aria-label="设置" title="设置" onClick={() => setSessionSettingsOpen(true)}><Settings2 size={17} /></button>}
+          {onConnectionSettings && DEMO && <button className="icon-btn connection-entry" title="退出演示" aria-label="退出演示" onClick={onConnectionSettings}><LogOut size={17} /></button>}
+          {onConnectionSettings && !DEMO && <button type="button" className="icon-btn connection-entry" onClick={onConnectionSettings}
             title="连接设置" aria-label="连接设置" aria-haspopup="dialog">{snap.error ? <WifiOff size={17} /> : <Link2 size={17} />}</button>}
           <button className="icon-btn lg" onClick={() => setMode(theme === "dark" ? "light" : "dark")} title="切换主题">
             {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
@@ -419,20 +505,27 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
       {data && snap.error && <div role="status" className="board-warning"><WifiOff size={15} />
         暂时无法刷新，显示上次同步的数据（{ago(snap.at, now)}）。<button onClick={refresh}>立即重试</button></div>}
       {!edit && meta.error && <div role="alert" className="board-warning">{meta.error}<button onClick={meta.clearError}>关闭</button></div>}
-      {!data ? (
+      {!data && page === "network" ? <div className="desk-standalone">
+        <button className="desk-text-button" onClick={() => goTo("home")}><ArrowLeft size={15} />返回工作台</button>{desk}
+      </div> : !data ? (
         offline
           ? <div className="boot"><WifiOff size={22} /><p>看板暂时无法连接</p>
             <p>{snap.error}</p><button className="sync-secondary" onClick={refresh}>重新连接</button>
+            <button className="desk-text-button" onClick={() => goTo("network")}>网络诊断</button>
             {onConnectionSettings && <button className="sync-secondary" onClick={onConnectionSettings}>连接设置</button>}</div>
           : <div className="boot"><div className="spinner" style={{ width: 22, height: 22 }} />
             {onConnectionSettings ? "正在连接看板…" : "正在读取本机 AI 会话…"}</div>
       ) : (
-        <main className="layout" data-mobile-detail={mobileDetail && !!selected}>
-          <Sidebar tools={sidebarTools} selected={tool} onSelect={value => { setTool(value); setSelectedId(null); }}
-            onNewSession={!readOnly && !snap.error && !DEMO ? setLaunchTool : undefined}
+        <main className={sessions ? "layout" : "layout workspace-layout"} data-mobile-detail={sessions && mobileDetail && !!selected}>
+          <Sidebar tools={sidebarTools} selected={sessions ? tool : undefined} onSelect={value => {
+            if (!sessions) goTo("sessions");
+            setTool(value); setSelectedId(null); setMobileDetail(false);
+          }}
+            onNewSession={canLaunch ? setLaunchTool : undefined}
             quotas={actualDevice === "all" ? data?.quotas : devices?.find(item => item.id === actualDevice && item.online)?.quotas}
             onSettings={readOnly || DEMO ? undefined : () => setSettingsOpen(true)} apiEnabled={data.summarizer.mode === "llm"}
-            onSessionSettings={() => setSessionSettingsOpen(true)} />
+            onSessionSettings={() => setSessionSettingsOpen(true)}>{!compact && nav}</Sidebar>
+          {!sessions ? desk : <>
           <section className="list-pane">
             <div className="list-toolbar">
               {devices ? <div className="device-filter">
@@ -442,9 +535,11 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
                   {devices.map(item => <option key={item.id} value={item.id}>{item.name}{item.online ? "" : item.reconnecting ? "（重连中）" : "（离线）"}</option>)}
                 </select>
               </div> : <h1>会话</h1>}
+              {canLaunch && <button type="button" className="new-session" title="新建会话" aria-label="新建会话"
+                onClick={() => setChooseTool(true)}><Plus size={17} /></button>}
               {!readOnly && (DEMO || meta.synced || pinCount + archiveCount > 0) && <>
-                <button type="button" aria-pressed={shelf === "pinned"} onClick={() => changeShelf("pinned")}><Pin size={14} />置顶 <b>{pinCount}</b></button>
-                <button type="button" aria-pressed={shelf === "archived"} onClick={() => changeShelf("archived")}><Archive size={14} />归档 <b>{archiveCount}</b></button>
+                <button type="button" title="置顶会话" aria-label="置顶会话" aria-pressed={shelf === "pinned"} onClick={() => changeShelf("pinned")}><Pin size={15} /><b>{pinCount}</b></button>
+                <button type="button" title="归档会话" aria-label="查看归档会话" aria-pressed={shelf === "archived"} onClick={() => changeShelf("archived")}><Archive size={15} /><b>{archiveCount}</b></button>
               </>}
             </div>
             <div className="filters">
@@ -459,7 +554,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
               : <div className="empty">本机暂未检测到 AI 工具。</div>}
           </section>
           <section className="detail-pane">
-            {selected && <button type="button" className="mobile-back" onClick={() => { setMobileDetail(false); setSelectedId(null); }}><ArrowLeft size={16} />任务列表</button>}
+            {selected && <button type="button" className="mobile-back" title="返回会话列表" aria-label="返回会话列表" onClick={() => { setMobileDetail(false); setSelectedId(null); }}><ArrowLeft size={18} /></button>}
             {selected ? <TaskDetail key={selected.id} task={selected} timeline={timeline} now={now} messageLimit={preferences.userMessageLimit}
               voiceInput={voiceInput} onTag={tag => searchTasks("#" + tag)} onAction={canEdit ? organize : undefined}
               openChat={openedLaunch === selected.id}
@@ -469,12 +564,15 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
               <Radar size={32} /><b>没有符合条件的会话</b><button className="sync-secondary" onClick={() => changeShelf("current")}>查看未关闭会话</button>
             </div>}
           </section>
+          </>}
         </main>
       )}
+      {data && compact && nav}
+      {feedback && <div key={feedback.message} className="desk-feedback" role="status">{feedback.message}</div>}
       {edit && <SessionMetaDialog task={edit.task} meta={edit.task.meta ?? {}} mode={edit.mode}
         allTags={meta.allTags} synced={meta.synced} saving={meta.saving} error={meta.error}
         onClose={() => { meta.clearError(); setEdit(undefined); }}
-        onSave={async patch => { if (await meta.update(edit.task, patch)) setEdit(undefined); }} />}
+        onSave={async patch => { if (await meta.update(edit.task, patch)) { setEdit(undefined); setFeedback({ message: "会话信息已保存" }); } }} />}
       {settingsOpen && !readOnly && <ApiSettings onClose={() => setSettingsOpen(false)} />}
       {sessionSettingsOpen && <SessionSettings appearance={appearance} preferences={preferences} voiceInput={voiceInput} voiceStatusError={voiceStatusError}
         notifications={notifications} notificationsError={notificationsError} onNotificationChange={async (value, requestPermission) =>
@@ -482,10 +580,20 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
         onVoiceToggle={setVoiceEnabled} onClose={() => setSessionSettingsOpen(false)} onSave={value => {
         saveSessionPreferences(value);
         setPreferences(value);
+        setFeedback({ message: "设置已保存" });
         setSessionSettingsOpen(false);
       }} />}
       {devicesOpen && canSeeDevices && <SyncDevices devices={devices ?? []} now={now} hubBuild={data?.hubBuild} syncIssue={syncIssue}
         onClose={() => setDevicesOpen(false)} />}
+      {chooseTool && <Modal title="新建会话" icon={<Plus size={17} />} onClose={() => setChooseTool(false)}>
+        <div className="launch-options">
+          {canLaunch ? launchers.map(id => <button type="button" key={id} onClick={() => { setChooseTool(false); setLaunchTool(id); }}>
+            <ToolMark tool={id} size={32} /><span><strong>{TOOL_META[id].name}</strong>
+            <small>{available.filter(device => device.launchers?.includes(id)).map(d => d.name).join("、")}</small></span>
+            <ChevronRight size={16} />
+          </button>) : <p>没有可用的在线设备。</p>}
+        </div>
+      </Modal>}
       {launchTool && <NewSession key={launchTool} tool={launchTool} devices={launchDevices}
         preferredDevice={launchDevices.find(item => item.id === actualDevice)?.id ?? launchDevices[0]?.id ?? ""}
         onClose={() => setLaunchTool(undefined)} onStarted={sessionStarted} />}

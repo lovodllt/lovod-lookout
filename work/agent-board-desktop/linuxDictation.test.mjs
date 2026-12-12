@@ -49,8 +49,14 @@ async function fixture(t, options = {}) {
 }
 
 async function assertDiscarded(audio) {
-  await pause(20);
-  await assert.rejects(access(dirname(audio)), { code: 'ENOENT' });
+  // Recording expiry and directory removal are separate asynchronous operations.
+  const deadline = Date.now() + 1000;
+  while (Date.now() < deadline) {
+    try { await access(dirname(audio)); }
+    catch (error) { if (error.code === 'ENOENT') return; throw error; }
+    await pause(10);
+  }
+  assert.fail('Recording directory was not removed');
 }
 
 test('offline dictation records on first click and returns text on second click', async t => {

@@ -10,6 +10,7 @@ import { fresh, projectOf, titleOf } from "../logic/workspace";
 import type { Collaboration } from "../store";
 import type { Delegation, Task } from "../types";
 import { ApprovalRequest } from "./ApprovalCard";
+import { TeamProjects } from "./TeamProjects";
 import { Modal } from "./Modal";
 import { ToolMark } from "./ui";
 import "../collaboration.css";
@@ -178,6 +179,9 @@ export function DelegationView({ collab, tasks, now, open, onCreate, showApprova
   showApprovals: boolean; onApprovals: (show: boolean) => void; readOnly: boolean; search: string;
 }) {
   const [filter, setFilter] = useState<DelegationFilter>(initialFilter);
+  const teams = collab.teams;
+  const canHost = teams.scopes.length > 0;
+  const showProjects = canHost && !teams.manual && !showApprovals;
   const approvals = tasks.filter(t => !t.meta?.archived && approvalOf(t));
   const byKey = new Map(tasks.map(t => [qualifiedId(t), t]));
   if (DEMO) for (const task of tasks) byKey.set(task.id, task);
@@ -199,29 +203,32 @@ export function DelegationView({ collab, tasks, now, open, onCreate, showApprova
       item.deliverable, item.reviewNote, ...sessionFields(to), ...sessionFields(from));
   });
   const visible = matching.filter(item => DELEGATION_FILTERS.find(f => f.id === filter)!.match(item.status));
-  const add = collab.enabled && <button className="desk-icon collab-new" title="新建协作单" aria-label="新建协作单" onClick={onCreate}><Plus size={20} /></button>;
+  const addLabel = showProjects ? "新建协作项目" : "新建协作单";
+  const add = (collab.enabled || canHost) && <button className="desk-icon collab-new" title={addLabel} aria-label={addLabel} onClick={onCreate}><Plus size={20} /></button>;
   return <div className="collaboration">
     <header className="desk-head">
       <div><h1>协作</h1>
-        <p>{DEMO ? "演示模式，操作仅保存在本机" : readOnly ? "当前入口仅可查看审批线索" : collab.enabled ?
+        <p>{showProjects ? (teams.scopes.includes("desktop") && !teams.scopes.includes("board") ? "本机托管 · 退出桌面端后暂停" : "领导者规划 · 你批准后执行") : DEMO ? "演示模式，操作仅保存在本机" : readOnly ? "当前入口仅可查看审批线索" : collab.enabled ?
           "同一同步主机上的设备共享协作单" : "协作接口暂不可用，请检查连接和主机版本"}</p>
       </div>
       <div className="desk-head-actions">
-        {collab.enabled && !DEMO && <button className="desk-icon" title="刷新协作单" aria-label="刷新协作单" onClick={collab.retry}><RefreshCw size={16} /></button>}
+        {(canHost || collab.enabled) && !DEMO && <button className="desk-icon" title="刷新协作" aria-label="刷新协作" onClick={() => { collab.retry(); teams.refresh(); }}><RefreshCw size={16} /></button>}
         {add}
       </div>
     </header>
     <div className="collab-toolbar">
       <div className="collab-tabs" role="group" aria-label="协作视图">
-        <button type="button" aria-pressed={!showApprovals} onClick={() => onApprovals(false)}><Workflow size={16} />协作单 <span>{collab.items.length}</span></button>
+        {canHost && <button type="button" aria-pressed={showProjects} onClick={() => { teams.setManual(false); onApprovals(false); }}>
+          <Workflow size={16} />项目 <span>{teams.projects.length}</span></button>}
+        <button type="button" aria-pressed={!showApprovals && !showProjects} onClick={() => { teams.setManual(true); onApprovals(false); }}><ClipboardCheck size={16} />协作单 <span>{collab.items.length}</span></button>
         <button type="button" aria-pressed={showApprovals} onClick={() => onApprovals(true)}><ShieldAlert size={16} />待审批 <span>{approvals.length}</span></button>
       </div>
-      {!showApprovals && <div className="collab-filters" role="group" aria-label="筛选协作单">
+      {!showApprovals && !showProjects && <div className="collab-filters" role="group" aria-label="筛选协作单">
         {DELEGATION_FILTERS.map(f => <button key={f.id} aria-pressed={filter === f.id} onClick={() => setFilter(f.id)}>
           {f.label} <span>{matching.filter(item => f.match(item.status)).length}</span></button>)}
       </div>}
     </div>
-    {showApprovals ? <div className="approval-list">
+    {showProjects ? <TeamProjects collab={collab} tasks={tasks} now={now} open={open} search={search} create={onCreate}/> : showApprovals ? <div className="approval-list">
       {visibleApprovals.map(task => <section key={task.id} className="desk-sheet">
         <ApprovalRequest task={task} now={now} enabled={!readOnly && collab.enabled && fresh(task)} />
         <button className="desk-icon approval-open" title="打开原会话" aria-label="打开原会话" onClick={() => open(task)}><ArrowUpRight size={17} /></button>

@@ -3,6 +3,7 @@ import { newDiagnostics, recordSample } from "./logic/workspace";
 import { detailReader, pollDelay } from "./logic/poll";
 import { demoSnapshot, demoTimeline } from "./mock";
 import { ANDROID, boardFetch } from "./boardTransport";
+import type { TeamChange, TeamDraft, TeamProject, TeamScope } from "../../agent-board-preview/teamTypes";
 import { readSyncSnapshot, SyncResponseError, type SyncSnapshotCache } from "../../agent-board-desktop/snapshotFetch.mjs";
 import type { ApprovalDecision, CodexQuestionAnswer, ConversationEntry, Delegation, MessageAction, SessionLaunchOptions, SessionLaunchReceipt, SessionMessage, SessionMessages, SessionMeta, Snapshot, SyncDevice, Timeline, ToolId } from "./types";
 
@@ -319,6 +320,17 @@ export type DelegationDraft = Pick<Delegation, "title" | "instruction" | "accept
 export type DelegationAction = "dispatch" | "check" | "deliver" | "verify" | "reject" | "cancel";
 
 const collaborationPath = "/api/v2/delegations";
+const teamsPath = (scope: TeamScope) => scope === "desktop" ? "/api/v2/teams" : collaborationPath + "/teams";
+export function useTeamList(scope: TeamScope, enabled: boolean) {
+  const read = useMemo(() => detailReader<{ projects: TeamProject[] }>(boardFetch), []);
+  const path = teamsPath(scope);
+  return usePoll(enabled ? path : null, signal => read(path, withTimeout(12_000, signal)), 5000);
+}
+export const createTeam = (scope: TeamScope, draft: TeamDraft) =>
+  sendJson<TeamProject>(teamsPath(scope), "POST", "board-delegation", draft);
+export const changeTeam = (scope: TeamScope, p: TeamProject, change: TeamChange) =>
+  sendJson<TeamProject>(teamsPath(scope) + "/" + encodeURIComponent(p.id), "POST", "board-delegation", { ...change, revision: p.revision });
+
 export function useDelegationList(enabled: boolean) {
   const read = useMemo(() => detailReader<{ items: Delegation[] }>(boardFetch), []);
   return usePoll(enabled ? collaborationPath : null, signal =>

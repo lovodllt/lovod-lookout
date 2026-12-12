@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { createDelegation, DEMO, updateDelegation, useDelegationList, type DelegationAction, type DelegationDraft } from "./api";
+import { createDelegation, DEMO, updateDelegation, useDelegationList, useTeamList, type DelegationAction, type DelegationDraft } from "./api";
+import type { BoardCapabilities } from "./types";
+import type { TeamScope } from "../../agent-board-preview/teamTypes";
 import { demoDelegations } from "./mock";
 import type { ApprovalDecision, Delegation, DelegationStatus, Task } from "./types";
 
@@ -13,7 +15,19 @@ function samples() {
   return demoDelegations();
 }
 
-export function useDelegations(enabled: boolean, active: boolean) {
+export function useDelegations(enabled: boolean, active: boolean, capabilities?: BoardCapabilities) {
+  const scopes: TeamScope[] = [];
+  if (capabilities?.teams) scopes.push("board");
+  if (capabilities?.localTeams) scopes.push("desktop");
+  const desktop = useTeamList("desktop", active && scopes.includes("desktop"));
+  const board = useTeamList("board", active && scopes.includes("board"));
+  const [manual, setManual] = useState(false);
+  const teams = {
+    scopes, manual, setManual, refresh() { desktop.retry(); board.retry(); },
+    error: desktop.error || board.error, loading: desktop.loading || board.loading,
+    projects: scopes.flatMap(scope => ((scope === "desktop" ? desktop : board).data?.projects ?? [])
+      .map(p => ({ ...p, scope }))).sort((a,b) => b.updatedAt - a.updatedAt),
+  };
   const remote = useDelegationList(enabled && active && !DEMO);
   const [items, setItems] = useState<Delegation[]>(() => DEMO ? samples() : []);
   const [storageError, setStorageError] = useState(false);
@@ -100,7 +114,7 @@ export function useDelegations(enabled: boolean, active: boolean) {
     return () => window.clearInterval(timer);
   }, [enabled, active]);
 
-  return { items, create, act, enabled, loading: remote.loading, retry: remote.retry,
+  return { items, create, act, enabled, teams, loading: remote.loading, retry: remote.retry,
     error: remote.error || (storageError ? "演示操作只在本次打开期间有效。" : syncIssue) };
 }
 export type Collaboration = ReturnType<typeof useDelegations>;

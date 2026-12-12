@@ -196,7 +196,8 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const readOnly = data?.readOnly === true;
   const syncStatus = data?.syncStatus;
   const syncAge = data?.syncLastSeen ? ` · 最后同步 ${ago(data.syncLastSeen, now)}` : "";
-  const collab = useDelegations(!readOnly && !snap.error && (DEMO || !!data?.capabilities?.delegations), page === "collaboration" || page === "home" || sessions);
+  const collab = useDelegations(!readOnly && !snap.error && (DEMO || !!data?.capabilities?.delegations), page === "collaboration" || page === "home" || sessions,
+    !readOnly && !DEMO ? data?.capabilities : undefined);
   const knownReviews = useRef<Map<string, number> | undefined>(undefined);
   useEffect(() => {
     if (!collab.enabled || collab.loading || collab.error) return;
@@ -623,7 +624,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
         workspace.positions.current.collaboration = 0;
         setNewCard(value => value + 1);
         goTo("collaboration");
-        setFeedback({ message: "协作单已保存，可在此查看进度" });
+        setFeedback({ message: "已保存，可在协作页查看进度" });
       }} />}
       {chooseTool && <Modal title="新建会话" icon={<Plus size={17} />} onClose={() => setChooseTool(false)}>
         <div className="launch-options">

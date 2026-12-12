@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowLeft, Check, Copy, Plus, Quote, Send, Workflow, X } from "lucide-react";
-import { DEMO } from "../api";
+import { createTeam, DEMO } from "../api";
+import type { TeamScope } from "../../../agent-board-preview/teamTypes";
+import { TeamLimits } from "./TeamLimits";
+import "./teams.css";
 import { TOOL_META } from "../format";
 import { capabilityReason, DELEGATION_LABEL, distinctAssignments, memberInstruction, messageOf, qualifiedId, sessionCode, targetState } from "../logic/delegation";
 import { fresh, titleOf } from "../logic/workspace";
@@ -99,6 +102,13 @@ export function DelegateModal({ tasks, from, collab, devices, onClose, onSaved }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState<Delegation[]>([]);
+  const { teams } = collab;
+  const [automatic, setAutomatic] = useState(!!teams.scopes.length && !teams.manual);
+  const [scope, setScope] = useState<TeamScope>(teams.scopes[0]);
+  const [hints, setHints] = useState<Record<string,string>>({});
+  const [notes, setNotes] = useState("");
+  const [rounds, setRounds] = useState(2);
+  const [budget, setBudget] = useState("");
   const requests = useRef(new Map<string, string>());
   const library = useSessionLibrary(tasks);
   const sourceTask = tasks.find(t => t.id === source);
@@ -107,6 +117,9 @@ export function DelegateModal({ tasks, from, collab, devices, onClose, onSaved }
   const canLead = sourceTask && deliverable(sourceTask, library) && (DEMO || !!sourcePage);
   const textFor = (id: string) => memberInstruction(instruction, focus[id] ?? "", quotes[id] ?? []);
   const unique = distinctAssignments(targets.map(id => focus[id] ?? ""));
+  const teamReady = teams.scopes.includes(scope) && !busy && canLead && !!instruction.trim() && instruction.length <= 1400
+    && targets.length > 0 && targets.length <= 8 && dest.length === targets.length && dest.every(t =>
+      (library.pages.has(t.id) && !library.pages.get(t.id)?.busy && deliverable(t, library) && qualifiedId(t) !== qualifiedId(sourceTask)));
   const ready = collab.enabled && !busy && canLead && dest.length > 0 && dest.length === targets.length &&
     unique && !!instruction.trim() && dest.every(t => qualifiedId(t) !== qualifiedId(sourceTask) && textFor(t.id).length <= 5500);
   const online = devices.filter(d => d.online && !d.stale && !d.reconnecting && !d.awaitingSnapshot);
@@ -118,6 +131,7 @@ export function DelegateModal({ tasks, from, collab, devices, onClose, onSaved }
   }, [tasks, source, targets, library.load]);
 
   function clearMember(id: string) {
+    setHints(prev => { const next = { ...prev }; delete next[id]; return next; });
     setFocus(prev => { const next = { ...prev }; delete next[id]; return next; });
     setQuotes(prev => { const next = { ...prev }; delete next[id]; return next; });
     if (showQuotes === id) setShowQuotes(undefined);
@@ -146,6 +160,25 @@ export function DelegateModal({ tasks, from, collab, devices, onClose, onSaved }
   }
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (automatic) {
+      if (!teamReady || !sourceTask) return;
+      setBusy(true);
+      setError("");
+      const fields = { title, goal: instruction, notes, leader: qualifiedId(sourceTask), rounds, budget: Number(budget),
+        members: dest.map(t => ({ id: qualifiedId(t), hint: hints[t.id] ?? "" })) };
+      const signature = scope + JSON.stringify(fields);
+      const id = requests.current.get(signature) ?? crypto.randomUUID();
+      requests.current.set(signature, id);
+      try {
+        await createTeam(scope, { id, ...fields });
+        teams.setManual(false);
+        teams.refresh();
+        onSaved();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "保存失败，请到项目页核对。");
+      } finally { setBusy(false); }
+      return;
+    }
     if (!ready || !sourceTask) return;
     setBusy(true);
     setError("");
@@ -160,6 +193,7 @@ export function DelegateModal({ tasks, from, collab, devices, onClose, onSaved }
         requests.current.set(signature, requestId);
         cards.push(await collab.create({ ...fields, requestId }, sourceTask, target));
       }
+      teams.setManual(true);
       setSaved(cards);
     } catch (cause) {
       setError((cards.length ? "已保存 " + cards.length + " 张，均未发送。可用原内容重试。" : "") +
@@ -185,7 +219,7 @@ export function DelegateModal({ tasks, from, collab, devices, onClose, onSaved }
       </Modal>
       {launch === "choose" ? <Modal title={choosingSource ? "新建领导者" : "新建成员会话"} onClose={() => setLaunch(undefined)}>
         <div className="api-form">
-          <span className="api-note">{choosingSource ? "首条消息会立即发送。建议写明目标，请领导者先拆解分工，等成员结果回来再汇总。" :
+          <span className="api-note">{choosingSource ? "首条消息会立即发送。建议只说明领导者角色并让它等待目标，避免重复规划。" :
             "首条消息会立即发送。会话创建后会自动选中，再单独确认协作指令。"}</span>
           {tools.map(tool => <button type="button" className="pick-link" key={tool} onClick={() => setLaunch(tool)}>
             <ToolMark tool={tool} size={26} />{TOOL_META[tool].name}</button>)}
@@ -195,8 +229,12 @@ export function DelegateModal({ tasks, from, collab, devices, onClose, onSaved }
     </>;
   }
 
-  return <Modal title="写协作任务" icon={<Workflow size={16} />} onClose={() => { if (!busy) onClose(); }} className="delegate-modal">
+  return <Modal title={automatic ? "新建协作项目" : "写协作任务"} icon={<Workflow size={16} />} onClose={() => { if (!busy) onClose(); }} className="delegate-modal">
     <form className="api-form" onSubmit={submit}>
+      {(!!teams.scopes.length || automatic) && <div className="team-switch">
+        <button type="button" disabled={busy} aria-pressed={automatic} onClick={() => setAutomatic(true)}>领导者分工</button>
+        <button type="button" disabled={busy} aria-pressed={!automatic} onClick={() => setAutomatic(false)}>手动分工</button>
+      </div>}
       <button type="button" disabled={busy} className="pick-link" onClick={() => setStep("source")}>
         <ArrowLeft size={14} />领导者 · {sourceTask ? sessionName(sourceTask) : "会话不可用，请重新选择"}
       </button>
@@ -206,8 +244,10 @@ export function DelegateModal({ tasks, from, collab, devices, onClose, onSaved }
         {sourceTask && sourcePage && fresh(sourceTask) && <button className="pick-link" type="button" disabled={sourcePage.busy}
           onClick={() => void library.load(sourceTask.id, "retry")}>重新核对</button>}
       </div>}
-      <label className="api-field">{targets.length > 1 ? "共同目标" : "任务指令"}<textarea required rows={3} maxLength={5500} value={instruction} disabled={busy}
-        placeholder="交给成员做什么？希望得到什么结果？" onChange={e => setInstruction(e.target.value)} /></label>
+      <label className="api-field">{automatic ? "项目目标" : targets.length > 1 ? "共同目标" : "任务指令"}<textarea required rows={3} maxLength={automatic ? 1400 : 5500} value={instruction} disabled={busy}
+        placeholder={automatic ? "想解决什么问题？领导者会先拟定方案，等你批准。" : "交给成员做什么？希望得到什么结果？"} onChange={e => setInstruction(e.target.value)} /></label>
+      {automatic && instruction.length > 1400 && <span className="c-failed">请把目标缩短到 1400 字以内。</span>}
+      {automatic && <span className="api-note">候选成员 · {targets.length} / 8　未分配任务的会话将保持待命。</span>}
       <div className="pick-targets">
         {targets.map((id, index) => {
           const task = dest.find(t => t.id === id);
@@ -220,12 +260,15 @@ export function DelegateModal({ tasks, from, collab, devices, onClose, onSaved }
               {targets.length > 1 && <button type="button" aria-label="移除成员" disabled={busy} className="pick-link"
                 onClick={() => { clearMember(id); setTargets(prev => prev.filter(x => x !== id)); }}><X size={16} /></button>}
             </div>
-            {(targets.length > 1 || focus[id] !== undefined) && <label className="api-field">成员 {index + 1} 的分工
+            {automatic && <label className="api-field">M{index+1} · 擅长领域或约束<input disabled={busy} maxLength={160}
+              placeholder="选填，例如只负责 Windows 端复测" value={hints[id] ?? ""} onChange={e => setHints({ ...hints, [id]: e.target.value })} /></label>}
+            {automatic && task && !deliverable(task, library) && <span className="c-failed">{capabilityReason(task, library.pages.get(id)?.reason) || "该会话暂不能自动接收任务，请更换或切换到手动分工。"}</span>}
+            {!automatic && (targets.length > 1 || focus[id] !== undefined) && <label className="api-field">成员 {index + 1} 的分工
               <textarea rows={2} maxLength={3000} value={focus[id] ?? ""} disabled={busy} required={targets.length > 1}
                 placeholder={index === 0 ? "例如，定位并修复图片加载失败" : "例如，独立复测手机端，列出未通过项"}
                 onChange={e => setFocus({ ...focus, [id]: e.target.value })} />
             </label>}
-            {sourceTask && <div className="pick-quote">
+            {!automatic && sourceTask && <div className="pick-quote">
               <button type="button" className="pick-link" disabled={busy} aria-expanded={showQuotes === id}
                 onClick={() => setShowQuotes(showQuotes === id ? undefined : id)}>
                 <Quote size={14} />{showQuotes === id ? "收起对话" : "引用领导者消息"}{chosen.length > 0 && " · 已选 " + chosen.length}</button>
@@ -238,17 +281,27 @@ export function DelegateModal({ tasks, from, collab, devices, onClose, onSaved }
             </div>}
           </section>;
         })}
-        <button type="button" className="pick-link" disabled={busy} onClick={() => setStep("target")}><Plus size={15} />添加成员</button>
-        {!unique && <span role="status" className="api-note">请为每位成员填写不同的分工，避免重复执行。</span>}
+        <button type="button" className="pick-link" disabled={busy || (automatic && targets.length >= 8)} onClick={() => setStep("target")}><Plus size={15} />添加成员</button>
+        {!automatic && !unique && <span role="status" className="api-note">请为每位成员填写不同的分工，避免重复执行。</span>}
       </div>
-      <label className="api-field">任务标题<input value={title} maxLength={80} disabled={busy} placeholder="选填，默认取指令首行" onChange={e => setTitle(e.target.value)} /></label>
-      <label className="api-field">验收标准<textarea rows={2} value={criteria} maxLength={1200} disabled={busy}
+      <label className="api-field">{automatic ? "项目名称" : "任务标题"}<input value={title} maxLength={80} disabled={busy} placeholder={automatic ? "选填，默认取目标首行" : "选填，默认取指令首行"} onChange={e => setTitle(e.target.value)} /></label>
+      {automatic ? <>
+        <label className="api-field">共享资料与验收标准<textarea rows={2} value={notes} maxLength={1100} disabled={busy}
+          placeholder="选填，例如关键路径、已知结论和验收要求" onChange={e => setNotes(e.target.value)} /></label>
+        <TeamLimits rounds={rounds} setRounds={setRounds} budget={budget} setBudget={setBudget} />
+        {teams.scopes.length > 1 && <label className="api-field">托管位置<select value={scope} onChange={e => setScope(e.target.value as TeamScope)}>
+          <option value="board">同步主机 · 多端共享</option><option value="desktop">本机 · 仅当前桌面</option>
+        </select></label>}
+        <p className="api-note">{scope === "desktop" ? "本机托管，退出软件后暂停。 " : "由当前看板后台托管。 "}
+          现在仅向领导者发送目标、资料和候选会话信息，不附聊天记录。批准后才投递成员任务。</p>
+        {!teams.scopes.includes(scope) && <p className="c-failed">托管端暂时不可用，请等待重连。</p>}
+      </> : <><label className="api-field">验收标准<textarea rows={2} value={criteria} maxLength={1200} disabled={busy}
         placeholder="选填，例如附上复现步骤和测试结果" onChange={e => setCriteria(e.target.value)} /></label>
       <p className="api-note">{DEMO ? "演示操作仅保存在本机。" :
-        "每位成员只收到共同目标、自己的分工和引用，以及验收标准。协作单在同步设备间共享，确认后才发送。"}</p>
-      {(!collab.enabled || error) && <p role="alert" className="c-failed">{error || "同步暂不可用，连接恢复后可保存。"}</p>}
-      <div className="api-actions"><button type="submit" className="api-primary" disabled={!ready}>
-        <Check size={15} />{busy ? "保存中…" : "保存并预览"}</button></div>
+        "每位成员只收到共同目标、自己的分工和引用，以及验收标准。协作单在同步设备间共享，确认后才发送。"}</p></>}
+      {((!automatic && !collab.enabled) || error) && <p role="alert" className="c-failed">{error || "同步暂不可用，连接恢复后可保存。"}</p>}
+      <div className="api-actions"><button type="submit" className="api-primary" disabled={automatic ? !teamReady : !ready}>
+        <Check size={15} />{busy ? "保存中…" : automatic ? "请领导者拟定分工" : "保存并预览"}</button></div>
     </form>
   </Modal>;
 }

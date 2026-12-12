@@ -138,6 +138,8 @@ export type Delegation = {
 /** 后端声明已实现的扩展能力；缺省时前端走本地/只读降级。 */
 export type BoardCapabilities = {
   delegations?: boolean;
+  teams?: boolean;
+  localTeams?: boolean;
   sessionMeta?: boolean;
 };
 

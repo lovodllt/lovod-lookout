@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Workflow, Activity, AlertCircle, ArrowUp, Check, CheckCheck, ChevronRight, CircleHelp, Clock3,
-  Eye, EyeOff, Folder, FolderOpen, LayoutDashboard, List, MessageSquareText, Plus, Radio, RefreshCw, RotateCcw, ShieldAlert, Tags, TriangleAlert, WifiOff,
+  Eye, EyeOff, Folder, FolderOpen, LayoutDashboard, List, MessageSquareText, Plus, Radio, RefreshCw, RotateCcw, ShieldAlert, Tags, TriangleAlert, Users, WifiOff,
 } from "lucide-react";
 import { DEMO } from "../api";
 import { ago, duration, STATUS_LABEL } from "../format";
@@ -176,6 +176,8 @@ function Home(props: Props) {
   const attention = state.incidents.filter(i => !i.failed || unread.has(i.task.id));
   const count = waiting.length + attention.length;
   const reviewCount = props.collab.items.filter(i => i.status === "delivered").length;
+  const teamCount = props.collab.teams.projects.filter(p => p.stage === "review" || p.stage === "delivered"
+    || (p.stage !== "cancelled" && p.stage !== "verified" && p.jobs.some(j => j.state === "blocked"))).length;
   const approvalCount = waiting.filter(t => t.waiting?.reason === "permission").length;
   function collaboration(approvals: boolean) { onPage("collaboration"); props.onApprovals(approvals); }
   const completed = tasks.filter(t => completionTime(t) > 0 && now - completionTime(t) <= props.days * 86400000).sort((a, b) => completionTime(b) - completionTime(a));
@@ -193,9 +195,10 @@ function Home(props: Props) {
         {props.onNew && <button type="button" className="desk-icon accent" title="新建会话" aria-label="新建会话" onClick={props.onNew}><Plus size={19} /></button>}
       </div>
     </header>
-    {(approvalCount > 0 || reviewCount > 0) && <div className="collab-shortcuts">
+    {(approvalCount > 0 || reviewCount > 0 || teamCount > 0) && <div className="collab-shortcuts">
+      {teamCount > 0 && <button onClick={() => { props.collab.teams.setManual(false); collaboration(false); }}><Users size={15} />协作项目待处理 {teamCount}<ChevronRight size={14} /></button>}
       {approvalCount > 0 && <button onClick={() => collaboration(true)}><ShieldAlert size={15} />待审批 {approvalCount}<ChevronRight size={14} /></button>}
-      {reviewCount > 0 && <button onClick={() => collaboration(false)}><Workflow size={15} />协作待验收 {reviewCount}<ChevronRight size={14} /></button>}
+      {reviewCount > 0 && <button onClick={() => { props.collab.teams.setManual(true); collaboration(false); }}><Workflow size={15} />协作待验收 {reviewCount}<ChevronRight size={14} /></button>}
     </div>}
     {state.issue && <button type="button" className="desk-notice" onClick={() => onPage("network")}><WifiOff size={15} />
       连接或上报异常，查看网络诊断<ChevronRight size={14} /></button>}

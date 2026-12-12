@@ -5,8 +5,8 @@ import {
 } from "lucide-react";
 import { DEMO, type DelegationAction } from "../api";
 import { ago, clock, dayLabel, TOOL_META } from "../format";
-import { approvalOf, canMessage, DELEGATION_FILTERS, DELEGATION_LABEL, messageOf, qualifiedId, type DelegationFilter } from "../logic/delegation";
-import { fresh, titleOf } from "../logic/workspace";
+import { approvalOf, canMessage, DELEGATION_FILTERS, DELEGATION_LABEL, messageOf, qualifiedId, sessionCode, sessionSearch, type DelegationFilter } from "../logic/delegation";
+import { fresh, projectOf, titleOf } from "../logic/workspace";
 import type { Collaboration } from "../store";
 import type { Delegation, Task } from "../types";
 import { ApprovalRequest } from "./ApprovalCard";
@@ -70,9 +70,9 @@ export function DelegationCard({ item, tasks, titleOf, now, onOpen, act, compact
   const draft = item.status === "pending" || item.status === "rejected";
   const review = item.status === "delivered";
   const closed = item.status === "verified" || item.status === "cancelled";
-  const canSend = !!to && (DEMO || (fresh(to) && canMessage(to) && to.status !== "unknown"));
+  const canSend = !!to && !to.meta?.archived && (DEMO || (fresh(to) && canMessage(to) && to.status !== "unknown"));
   const outgoing = messageOf(item);
-  const destination = [TOOL_META[item.toTool].name, to?.deviceName ?? item.toDevice, to ? titleOf(to) : item.toTitle].filter(Boolean).join(" · ");
+  const destination = [TOOL_META[item.toTool].name, to?.deviceName ?? item.toDevice, to ? titleOf(to) : item.toTitle, to && sessionCode(to)].filter(Boolean).join(" · ");
   const action = dialog?.action;
   const stale = !!dialog && dialog.revision !== item.revision;
   const noteNeeded = action === "reject" || action === "deliver";
@@ -182,14 +182,21 @@ export function DelegationView({ collab, tasks, now, open, onCreate, showApprova
   const byKey = new Map(tasks.map(t => [qualifiedId(t), t]));
   if (DEMO) for (const task of tasks) byKey.set(task.id, task);
   const term = search.trim().toLowerCase();
-  const matches = (...fields: (string | undefined)[]) => !term || fields.some(v => v?.toLowerCase().includes(term));
+  const words = sessionSearch(term);
+  const matches = (...fields: (string | undefined)[]) => {
+    if (!words.length) return true;
+    const text = fields.join(" ").toLowerCase();
+    return words.every(word => text.includes(word));
+  };
+  const sessionFields = (task?: Task) => task ? [titleOf(task), task.deviceName, projectOf(task), task.tool,
+    TOOL_META[task.tool].name, task.surface, sessionCode(task), task.meta?.tags?.join(" ")] : [];
   const visibleApprovals = approvals.filter(task => matches(titleOf(task), task.deviceName, task.waiting?.text, task.headline, task.approval?.command));
   const matching = collab.items.filter(item => {
     if (!term) return true;
     const from = item.fromTaskId ? byKey.get(item.fromTaskId) : undefined;
     const to = item.toTaskId ? byKey.get(item.toTaskId) : undefined;
     return matches(item.title, item.instruction, item.fromTitle, item.toTitle, item.toDevice, item.acceptanceCriteria,
-      item.deliverable, item.reviewNote, to?.deviceName, to?.meta?.alias, from?.meta?.alias);
+      item.deliverable, item.reviewNote, ...sessionFields(to), ...sessionFields(from));
   });
   const visible = matching.filter(item => DELEGATION_FILTERS.find(f => f.id === filter)!.match(item.status));
   const add = collab.enabled && <button className="desk-icon collab-new" title="新建协作单" aria-label="新建协作单" onClick={onCreate}><Plus size={20} /></button>;

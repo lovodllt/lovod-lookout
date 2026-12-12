@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appendHandoffResult, approvalOf, messageOf, outgoingHandoffs, qualifiedId, quotedInstruction, sessionMatch, sessionSearch, targetState } from "../src/logic/delegation.ts";
+import { appendHandoffResult, approvalOf, messageOf, outgoingHandoffs, qualifiedId, quotedInstruction, sessionCode, sessionMatch, sessionSearch, targetState } from "../src/logic/delegation.ts";
 import { pageFromURL } from "../src/logic/workspace.ts";
 
 test("hub and paired views address one target using the same ID", () => {
@@ -24,6 +24,8 @@ test("message preview uses the saved payload and never adds source conversation 
 });
 
 test("session lookup matches all terms across devices, labels and conversation excerpts", () => {
+  assert.equal(sessionCode({ id: "win|codex:1" }), sessionCode({ id: "codex:1" }));
+  assert.equal(sessionCode({ id: "win|codex:1", sessionId: "123456789" }), "#3456789");
   const words = sessionSearch(" Linux  缩略图 LINUX ");
   assert.deepEqual(words, ["linux", "缩略图"]);
   const messages = ["同名会话", "a".repeat(350) + "缩略图请求返回 404"];

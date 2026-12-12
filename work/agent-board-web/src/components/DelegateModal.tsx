@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowLeft, Check, Copy, Plus, Quote, Send, Workflow, X } from "lucide-react";
 import { DEMO } from "../api";
 import { TOOL_META } from "../format";
-import { DELEGATION_LABEL, messageOf, qualifiedId, quotedInstruction, targetState } from "../logic/delegation";
+import { DELEGATION_LABEL, messageOf, qualifiedId, quotedInstruction, sessionCode, targetState } from "../logic/delegation";
 import { titleOf } from "../logic/workspace";
 import type { Collaboration } from "../store";
 import type { ConversationEntry, Delegation, SyncDevice, Task, ToolId } from "../types";
@@ -15,7 +15,7 @@ function Destination({ task, label }: { task?: Task; label?: string }) {
   return <div className="pick-destination">
     {task && <ToolMark tool={task.tool} size={26} />}
     <div><strong>{task ? titleOf(task) : label}</strong>
-      {task && <span>{[task.deviceName, TOOL_META[task.tool].name, task.surface, targetState(task, DEMO)].filter(Boolean).join(" · ")}</span>}
+      {task && <span>{[task.deviceName, TOOL_META[task.tool].name, task.surface, sessionCode(task), targetState(task, DEMO)].filter(Boolean).join(" · ")}</span>}
     </div>
   </div>;
 }

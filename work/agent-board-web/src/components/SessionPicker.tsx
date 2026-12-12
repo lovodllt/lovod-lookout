@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, ChevronDown, FolderOpen, History, Pin, Plus, Search, X } from "lucide-react";
 import { DEMO, readEarlierMessages, readSessionPreview } from "../api";
 import { ago, clock, dayLabel, STATUS_LABEL, TOOL_META } from "../format";
-import { qualifiedId, sessionMatch, sessionSearch, targetState } from "../logic/delegation";
+import { qualifiedId, sessionCode, sessionMatch, sessionSearch, targetState } from "../logic/delegation";
 import { fresh, lastActivity, projectOf, titleOf } from "../logic/workspace";
 import type { ConversationEntry, Delegation, Task } from "../types";
 import { ToolMark } from "./ui";
@@ -109,7 +109,7 @@ export function ConversationPreview({ task, library, words = [], chosen, toggle 
 }
 
 export function sessionName(t: Task) {
-  return [titleOf(t), t.deviceName, TOOL_META[t.tool].name, t.surface].filter(Boolean).join(" · ");
+  return [titleOf(t), t.deviceName, TOOL_META[t.tool].name, t.surface, sessionCode(t)].filter(Boolean).join(" · ");
 }
 
 export function SessionPicker({ tasks, source, choosingSource, exclude, selected, recent, library, onPick, onSource, onCancel, onLaunch }: {
@@ -131,6 +131,8 @@ export function SessionPicker({ tasks, source, choosingSource, exclude, selected
   const words = useMemo(() => sessionSearch(query), [query]);
   const same = source && projectOf(source);
   const eligible = tasks.filter(t => !t.meta?.archived && !exclude.includes(t.id));
+  const names = new Map<string, number>();
+  for (const task of eligible) names.set(titleOf(task), (names.get(titleOf(task)) ?? 0) + 1);
   const devices = new Map(eligible.map(t => [t.deviceId ?? "local", t.deviceName || "本机"]));
   const projects = [...new Set(eligible.map(projectOf))].sort((a,b) => a.localeCompare(b, "zh-CN"));
   const tools = [...new Set(eligible.map(t => t.tool))];
@@ -154,14 +156,14 @@ export function SessionPicker({ tasks, source, choosingSource, exclude, selected
   const rows = pool.flatMap(row => {
     const { t } = row;
     const snippets = [t.stage?.progress, t.headline, t.lastMessage?.text, t.goal, t.stage?.task, t.current?.title,
-      t.title, t.cwd, t.meta?.tags?.join(" "), t.surface, t.id];
+      t.title, t.cwd, t.meta?.tags?.join(" "), t.surface, sessionCode(t), t.sessionId, t.id];
     const labels = [titleOf(t), t.deviceName || "本机", TOOL_META[t.tool].name, t.tool, projectOf(t), row.state, STATUS_LABEL[t.status]];
     const history = library.pages.get(t.id)?.rows;
     const snippet = sessionMatch(words, labels, snippets) ?? (history?.length ?
       sessionMatch(words, labels, [...snippets, ...history.map(m => m.text)]) : undefined);
     return snippet === undefined ? [] : [{ ...row, snippet: snippet.trim().slice(0, 160) }];
   });
-  const active = rows.find(r => r.t.id === focus) ?? rows[0];
+  const active = rows.find(r => r.t.id === focus) ?? (narrow && peek ? undefined : rows[0]);
   const task = active?.t;
   const loadPreview = !!task && (!narrow || peek);
   const remaining = pool.filter(({ t }) => fresh(t) && !library.pages.has(t.id) && !rows.some(r => r.t.id === t.id));
@@ -181,6 +183,18 @@ export function SessionPicker({ tasks, source, choosingSource, exclude, selected
     if (task && task.id !== focus) setFocus(task.id);
     if (!task) setPeek(false);
   }, [task, focus]);
+  // The Android back button dispatches cancel directly on the open dialog.
+  useEffect(() => {
+    if (!narrow || !peek) return;
+    const dialog = list.current?.closest("dialog");
+    function back(event: Event) {
+      event.preventDefault();
+      event.stopPropagation();
+      setPeek(false);
+    }
+    dialog?.addEventListener("cancel", back, true);
+    return () => dialog?.removeEventListener("cancel", back, true);
+  }, [narrow, peek]);
   async function scan() {
     const controller = new AbortController();
     stop.current = controller;
@@ -260,12 +274,13 @@ export function SessionPicker({ tasks, source, choosingSource, exclude, selected
           {filtered && <button type="button" className="pick-link" onClick={reset}>清空筛选</button>}
         </div>
         {!rows.length && <div className="pick-empty">{scanning ? "正在搜索最近对话…" : "没有匹配的会话"}</div>}
-        {rows.map(({ t, snippet, state }) => <button type="button" className="pick-row" key={t.id}
+        {rows.map(({ t, snippet, state }) => <button type="button" className="pick-row" key={t.id} title={sessionName(t)}
           aria-current={t.id === task?.id} onClick={() => { setFocus(t.id); setPeek(true); }}>
           <ToolMark tool={t.tool} size={29} />
           <span className="pick-text">
             <span className="pick-title"><strong>{t.meta?.pinned && <Pin size={12} />}<Highlight text={titleOf(t)} words={words} /></strong><time>{ago(lastActivity(t), Date.now())}</time></span>
             <span className="pick-meta"><span><Highlight text={(t.deviceName || "本机") + " · " + TOOL_META[t.tool].name} words={words} /></span>
+              {names.get(titleOf(t))! > 1 && <span className="pick-code">{sessionCode(t)}</span>}
               <span data-state={state}>{choosingSource ? STATUS_LABEL[t.status] : state}</span></span>
             <span className="pick-snippet"><Highlight text={snippet || projectOf(t)} words={words} /></span>
           </span>
@@ -277,7 +292,7 @@ export function SessionPicker({ tasks, source, choosingSource, exclude, selected
             <button type="button" className="pick-link pick-back" onClick={cancel}><ArrowLeft size={14} />返回列表</button>
             <span><FolderOpen size={14} /> <Highlight text={projectOf(task)} words={words} /></span>
             <strong>{titleOf(task)}</strong>
-            <span>{task.deviceName || "本机"} · {TOOL_META[task.tool].name} · {task.surface} · {STATUS_LABEL[task.status]}</span>
+            <span>{task.deviceName || "本机"} · {TOOL_META[task.tool].name} · {task.surface} · {STATUS_LABEL[task.status]} · {sessionCode(task)}</span>
             {task.cwd && <span>{task.cwd}</span>}
           </div>
           <div className="pick-scroll" key={task.id}>

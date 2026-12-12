@@ -36,6 +36,10 @@ export function sessionSearch(query: string) {
   return [...new Set(query.toLowerCase().trim().split(/\s+/).filter(Boolean))];
 }
 
+export function sessionCode(task: Pick<Task, "sessionId" | "id">) {
+  return "#" + (task.sessionId || task.id).split("|").at(-1)!.slice(-7);
+}
+
 /** Match across columns. Keep a snippet of the field that made a result relevant. */
 export function sessionMatch(words: string[], labels: string[], snippets: (string | undefined)[]) {
   const fallback = snippets.find(s => s?.trim()) || "";

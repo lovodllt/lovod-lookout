@@ -347,3 +347,35 @@ test('paired desktop sends delegation reads and actions to its hub only', async 
     headers: { Origin: board.origin, 'X-Agent-Lookout-Action': 'board-delegation' }, body: '{}' });
   assert.deepEqual(await result.json(), { url: paired.origin + path, origin: paired.origin, action: 'board-delegation' });
 });
+
+test('a desktop project is bound to its pairing and survives a restart with an older hub', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'lookout-bound-projects-'));
+  const original = { id: 'pc', origin: 'https://hub.example' };
+  let pair = original;
+  const tasks = ['one', 'two'].map(name => ({ id:'codex:' + name, title:name, tool:'codex', surface:'CLI', status:'idle' }));
+  const start = () => openDesktopBoard('http://127.0.0.1:1', () => pair, async url => {
+    assert.ok(url.endsWith('/api/v2/snapshot'));
+    return Response.json({ tasks, tools:[], devices:[], capabilities:{delegations:true} });
+  }, { stateDirectory:dir });
+  let board = await start();
+  t.after(async () => { board.close(); await rm(dir, { recursive:true, force:true }); });
+  const post = (path, body) => fetch(board.origin + '/api/v2/teams' + path, {
+    method:'POST', headers:{ Origin:board.origin, 'Content-Type':'application/json', 'X-Agent-Lookout-Action':'board-delegation' },
+    body:JSON.stringify(body),
+  });
+  const read = async () => (await (await fetch(board.origin + '/api/v2/teams')).json()).projects;
+  const info = await (await fetch(board.origin + '/api/v2/snapshot')).json();
+  assert.equal(info.capabilities.localTeams,true);
+  assert.equal(info.capabilities.teams,false);
+  const draft = { id:crypto.randomUUID(), title:'项目', goal:'联调', notes:'', rounds:1, budget:0,
+    leader:'pc|codex:one', members:[{id:'pc|codex:two'}] };
+  assert.equal((await post('',draft)).status,200);
+  assert.equal((await post('/' + draft.id,{revision:1,action:'pause'})).status,200);
+  assert.equal((await read())[0].paused,true);
+  pair = { ...pair, origin:'https://new.example' };
+  assert.deepEqual(await read(),[]);
+  board.close();
+  pair = original;
+  board = await start();
+  assert.equal((await read())[0].id,draft.id);
+});

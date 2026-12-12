@@ -74,7 +74,8 @@ function change(p: TeamProject, c: TeamChange) {
   if (c.action === 'resume' && p.paused) { p.paused = false; return; }
   if (c.action === 'budget' && (active(p) || p.paused)) { Object.assign(p, limits(p.rounds, c.budget)); return; }
   if ((c.action === 'record' || c.action === 'retry') && active(p)) {
-    const j = p.jobs.find(x => x.id === c.job && x.state === 'blocked');
+    const j = p.jobs.find(x => x.id === c.job && (x.state === 'blocked'
+      || (c.action === 'record' && x.state === 'ready' && x.note && !x.sentAt)));
     if (!j) fail('任务状态已变化。');
     if (c.action === 'record') {
       complete(p, j, field(c.result, 2400, true), true);
@@ -193,7 +194,7 @@ export function createTeamProjects(file: string, provider: Provider, interval = 
     const sending = job.state === 'ready';
     if (sending && budgetIssue(p)) return;
     if (!sending && target.status === 'working' && Date.now() - (checked.get(job.id) ?? 0) < 15000) return;
-    if (target.status === 'needs-you') {
+    if (target.status === 'needs-you' && sending) {
       apply((_,j) => { j.note = '请先处理原会话的提问或审批'; });
       return;
     }

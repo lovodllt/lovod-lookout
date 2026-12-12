@@ -163,3 +163,46 @@ test('an opt-in token limit stops new sends on exhausted or unreported usage', a
     assert.equal(f.sent.length,3);
   }
 });
+
+test('the project shares one question allowance, including simultaneous requests', async t => {
+  const f = fixture(t);
+  f.draft.rounds = 1;
+  const p = f.approve(await f.plan());
+  f.receipt(p.jobs[1],'{"ask":"M2","question":"时间？"}');
+  f.receipt(p.jobs[2],'{"ask":"M1","question":"状态？"}');
+  const asking = await f.step(3);
+  assert.equal(asking.jobs.filter(j => j.kind === 'ask').length,1);
+  f.receipt(asking.jobs.at(-1)!,'中午');
+  const reply = await f.step(2);
+  f.receipt(reply.jobs.at(-1)!,'{"ask":"M2","question":"重复咨询"}');
+  assert.equal((await f.step()).stage,'summary');
+  assert.equal(f.load().jobs.filter(j => j.kind === 'ask').length,1);
+});
+
+test('rejected commands require explicit retry and blocked results can be entered by the user', async t => {
+  const f = fixture(t);
+  const p = f.approve(await f.plan());
+  f.flags.rejected = true;
+  const blocked = await f.step(3);
+  assert.equal(f.sent.length,3);
+  assert.equal(blocked.jobs[1].state,'blocked');
+  const a = f.host.update(p.id,blocked.revision,{action:'retry',job:p.jobs[1].id});
+  assert.notEqual(a.jobs[1].id,p.jobs[1].id);
+  f.flags.rejected = false;
+  f.receipt(a.jobs[1],'完成');
+  f.host.update(p.id,a.revision,{action:'record',job:p.jobs[2].id,result:'人工补录'});
+  const next = await f.step(2);
+  assert.equal(next.stage,'summary');
+  assert.match(next.jobs.at(-1)!.text,/人工补录/);
+});
+
+test('manually filling an offline assignment prevents its subsequent dispatch', async t => {
+  const f = fixture(t);
+  f.approve(await f.plan());
+  f.targets[1].deviceOnline = false;
+  const p = await f.step();
+  f.host.update(p.id,p.revision,{ action:'record',job:p.jobs[1].id,result:'线下完成' });
+  f.targets[1].deviceOnline = true;
+  await f.step();
+  assert.ok(!f.sent.some(item => item.id === f.targets[1].id));
+});

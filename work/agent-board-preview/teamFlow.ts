@@ -26,7 +26,7 @@ function objectReply(text: string) {
   } catch { return; }
 }
 
-export function assignmentsOf(p: TeamProject, value: unknown, allowEmpty = false) {
+export function assignmentsOf(p: TeamProject, value: unknown) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new SyncError(400, '请核对成员分工。');
   const out: Record<string, string> = {};
   const seen = new Set<string>();
@@ -40,7 +40,7 @@ export function assignmentsOf(p: TeamProject, value: unknown, allowEmpty = false
     seen.add(norm);
     out[key] = text;
   }
-  if (!allowEmpty && !seen.size) throw new SyncError(400, '请至少分配一项任务。');
+  if (!seen.size) throw new SyncError(400, '请至少分配一项任务。');
   return out;
 }
 

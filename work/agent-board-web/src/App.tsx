@@ -196,7 +196,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const readOnly = data?.readOnly === true;
   const syncStatus = data?.syncStatus;
   const syncAge = data?.syncLastSeen ? ` · 最后同步 ${ago(data.syncLastSeen, now)}` : "";
-  const collab = useDelegations(!readOnly && !snap.error && (DEMO || !!data?.capabilities?.delegations), page === "collaboration" || page === "home");
+  const collab = useDelegations(!readOnly && !snap.error && (DEMO || !!data?.capabilities?.delegations), page === "collaboration" || page === "home" || sessions);
   const canSeeDevices = !DEMO && !readOnly && (devices || onConnectionSettings);
   const syncIssue = data?.syncIssue || snap.error;
   const actualDevice = devices?.some(item => item.id === device) ? device : "all";
@@ -606,12 +606,13 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
       }} />}
       {devicesOpen && canSeeDevices && <SyncDevices devices={devices ?? []} now={now} hubBuild={data?.hubBuild} syncIssue={syncIssue}
         onClose={() => setDevicesOpen(false)} />}
-      {delegate && <DelegateModal tasks={meta.tasks} from={delegate.from} onClose={() => setDelegate(undefined)} create={async (input, from, target) => {
-        await collab.create(input, from, target);
+      {delegate && <DelegateModal tasks={meta.tasks} from={delegate.from} collab={collab} devices={canLaunch ? available : []}
+        onClose={() => setDelegate(undefined)} onSaved={() => {
+        setDelegate(undefined);
         workspace.positions.current.collaboration = 0;
         setNewCard(value => value + 1);
         goTo("collaboration");
-        setFeedback({ message: "协作单已保存，尚未发送" });
+        setFeedback({ message: "协作单已保存，可在此查看进度" });
       }} />}
       {chooseTool && <Modal title="新建会话" icon={<Plus size={17} />} onClose={() => setChooseTool(false)}>
         <div className="launch-options">

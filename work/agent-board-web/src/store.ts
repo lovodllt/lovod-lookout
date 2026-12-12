@@ -45,31 +45,39 @@ export function useDelegations(enabled: boolean, active: boolean) {
   }
   async function create(input: DelegationDraft, from: Task | undefined, to: Task) {
     if (!enabled) throw new Error("协作接口暂时不可用。");
-    if (!DEMO) { merge(await createDelegation(input)); return; }
+    if (!DEMO) {
+      const saved = await createDelegation(input);
+      merge(saved);
+      return saved;
+    }
     const at = Date.now();
-    merge({ ...input, id: input.requestId, fromTool: from?.tool, fromTitle: from?.title, toTool: to.tool, toTitle: to.title,
+    const saved: Delegation = { ...input, id: input.requestId, fromTool: from?.tool, fromTitle: from?.title, toTool: to.tool, toTitle: to.title,
       toDevice: to.deviceName, status: "pending", createdAt: at, updatedAt: at, local: true, revision: 1,
-      events: [{ at, status: "pending", note: "已保存演示协作单" }] });
+      events: [{ at, status: "pending", note: "已保存演示协作单" }] };
+    merge(saved);
+    return saved;
   }
   async function act(item: Delegation, action: DelegationAction, note?: string) {
     if (!enabled || busy.current.has(item.id)) throw new Error("稍后重试，当前操作尚未完成。");
     busy.current.add(item.id);
     try {
+      let updated: Delegation;
       if (!DEMO) {
-        const updated = await updateDelegation(item, action, note);
-        if (updated.revision !== item.revision) merge(updated);
+        updated = await updateDelegation(item, action, note);
       } else {
         const at = Date.now();
         const statuses: Record<DelegationAction, DelegationStatus> = {
           dispatch: "working", check: "delivered", deliver: "delivered", reject: "rejected", verify: "verified", cancel: "cancelled",
         };
         const status = statuses[action];
-        merge({ ...item, status, revision: item.revision + 1, updatedAt: at,
+        updated = { ...item, status, revision: item.revision + 1, updatedAt: at,
           reviewNote: action === "reject" ? note : item.reviewNote,
           deliverable: action === "deliver" ? note : action === "check" ? "模拟执行完成，等待验收。" : action === "dispatch" ? undefined : item.deliverable,
-          events: [...item.events ?? [], { at, status, note: "本机演示" }] });
+          events: [...item.events ?? [], { at, status, note: "本机演示" }] };
       }
+      if (updated.revision !== item.revision) merge(updated);
       setSyncIssue("");
+      return updated;
     } catch (e) {
       remote.retry();
       throw e;

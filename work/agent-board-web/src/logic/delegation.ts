@@ -1,4 +1,4 @@
-import type { Delegation, DelegationStatus, PendingApproval, Task } from "../types";
+import type { ConversationEntry, Delegation, DelegationStatus, PendingApproval, Task } from "../types";
 
 export const DELEGATION_LABEL: Record<DelegationStatus, string> = {
   pending: "待发送",
@@ -26,10 +26,49 @@ export function qualifiedId(task: Pick<Task, "deviceId" | "id">) {
   return task.id.startsWith(prefix) ? task.id : prefix + task.id;
 }
 
-export function messageOf(item: Delegation) {
+export function messageOf(item: Pick<Delegation, "message" | "title" | "instruction" | "acceptanceCriteria" | "reviewNote">) {
   return item.message ?? [`【协作任务】${item.title}`, item.instruction,
     item.acceptanceCriteria && "验收标准\n" + item.acceptanceCriteria,
     item.reviewNote && "修改意见\n" + item.reviewNote, "完成后请概括结果和验证情况。"].filter(Boolean).join("\n\n");
+}
+
+export function sessionSearch(query: string) {
+  return [...new Set(query.toLowerCase().trim().split(/\s+/).filter(Boolean))];
+}
+
+/** Match across columns. Keep a snippet of the field that made a result relevant. */
+export function sessionMatch(words: string[], labels: string[], snippets: (string | undefined)[]) {
+  const fallback = snippets.find(s => s?.trim()) || "";
+  if (!words.length) return fallback;
+  const heading = labels.join(" ").toLowerCase();
+  const missing = words.filter(w => !heading.includes(w));
+  let hit: string | undefined;
+  for (const line of snippets) {
+    if (!missing.length) break;
+    if (!line) continue;
+    const text = line.toLowerCase();
+    for (let i = missing.length - 1; i >= 0; i--) {
+      const pos = text.indexOf(missing[i]);
+      if (pos < 0) continue;
+      hit ??= pos > 26 ? "…" + line.slice(pos - 18) : line;
+      missing.splice(i, 1);
+    }
+  }
+  return missing.length ? undefined : hit ?? fallback;
+}
+
+export function targetState(task: Task, demo = false) {
+  if (task.deviceReconnecting) return "重连中";
+  if (task.deviceOnline === false) return "离线";
+  if (task.deviceDataStale) return "数据滞后";
+  if (!demo && (!canMessage(task) || task.status === "unknown")) return "仅手动";
+  return task.status === "working" || task.status === "needs-you" ? "需排队" : "可直发";
+}
+
+export function quotedInstruction(text: string, entries: ConversationEntry[]) {
+  return [text.trim(), ...entries.map(entry =>
+    (entry.role === "user" ? "引用我的消息" : "引用来源会话的 AI 回复") + "\n" +
+      entry.text.trim().split("\n").map(line => "> " + line).join("\n"))].join("\n\n");
 }
 
 /** 与会话窗口同一规则：这些客户端支持从看板直接发送指令。 */

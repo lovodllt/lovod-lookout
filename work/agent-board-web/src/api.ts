@@ -166,19 +166,23 @@ export async function latestReceipt(id: string, signal: AbortSignal) {
     !latest || item.at > latest.at ? item : latest, undefined);
 }
 
+export async function readSessionPreview(id: string, limit: number, signal: AbortSignal,
+  read: (url: string, signal: AbortSignal) => Promise<SessionMessages> = getJson): Promise<SessionMessages> {
+  if (DEMO) {
+    const conversation = demoTimeline(id).steps.flatMap(step => {
+      if ((step.kind !== "user" && step.kind !== "message") || !step.text) return [];
+      const entry: ConversationEntry = { id: step.id, role: step.kind === "user" ? "user" : "assistant", text: step.text, at: step.at };
+      return [entry];
+    }).sort((a, b) => a.at - b.at);
+    return { messages: [], conversation, reason: "演示会话仅支持查看。" };
+  }
+  return read(messagesUrl(id) + "?" + new URLSearchParams({ limit: String(limit) }), withTimeout(11_000, signal));
+}
+
 export function useSessionMessages(id: string | null, limit: number, active: boolean) {
   const read = useMemo(() => detailReader<SessionMessages>(boardFetch), []);
-  return usePoll<SessionMessages>(id ? `${id}:${limit}` : null, async (signal) => {
-    if (DEMO) {
-      const conversation = demoTimeline(id!).steps.flatMap(step => {
-        if ((step.kind !== "user" && step.kind !== "message") || !step.text) return [];
-        const entry: ConversationEntry = { id: step.id, role: step.kind === "user" ? "user" : "assistant", text: step.text, at: step.at };
-        return [entry];
-      }).sort((a, b) => a.at - b.at);
-      return { messages: [], conversation, reason: "演示会话仅支持查看。" };
-    }
-    return read(messagesUrl(id!) + "?" + new URLSearchParams({ limit: String(limit) }), withTimeout(11_000, signal));
-  }, active ? 1500 : POLL_MS);
+  return usePoll<SessionMessages>(id ? `${id}:${limit}` : null, signal =>
+    readSessionPreview(id!, limit, signal, read), active ? 1500 : POLL_MS);
 }
 
 export function readEarlierMessages(id: string, before: string, limit: number, signal: AbortSignal) {

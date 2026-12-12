@@ -71,7 +71,7 @@ export function useWorkspace(tasks: Task[], data: Snapshot | undefined, now: num
 }
 
 type Props = {
-  newCard: number; reviewOnly: boolean; collab: Collaboration; allTasks: Task[]; showApprovals: boolean; onApprovals: (flag: boolean) => void; onCreate: () => void;
+  collabSearch: string; newCard: number; reviewOnly: boolean; collab: Collaboration; allTasks: Task[]; showApprovals: boolean; onApprovals: (flag: boolean) => void; onCreate: () => void;
   page: Page; onPage: (value: Page) => void; data?: Snapshot; now: number; tasks: Task[];
   state: ReturnType<typeof useWorkspace>; diagnostics: Diagnostics; error?: string; at?: number; refresh: () => void;
   unread: Set<string>; open: (task: Task, chat?: boolean) => void; markRead: (task: Task) => void;
@@ -268,7 +268,7 @@ export function Workspace(props: Props) {
     <div className="desk-content">
       {props.state.storageError && <p role="alert">设置只能在当前页面暂存，刷新后可能丢失。</p>}
       {props.page === "home" && <Home {...props} />}
-      {props.page === "collaboration" && <DelegationView key={props.newCard} initialFilter={props.reviewOnly ? "review" : "all"} collab={props.collab} tasks={props.allTasks} now={props.now} open={props.open}
+      {props.page === "collaboration" && <DelegationView search={props.collabSearch} key={props.newCard} initialFilter={props.reviewOnly ? "review" : "all"} collab={props.collab} tasks={props.allTasks} now={props.now} open={props.open}
         onCreate={props.onCreate} showApprovals={props.showApprovals} onApprovals={props.onApprovals} readOnly={!!props.data?.readOnly} />}
       {props.page === "projects" && <ProjectList {...props} />}
       {props.page === "alerts" && <Alerts {...props} />}

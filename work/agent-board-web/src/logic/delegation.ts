@@ -14,10 +14,10 @@ export const OPEN_DELEGATION: ReadonlySet<DelegationStatus> = new Set(["pending"
 
 export type DelegationFilter = "active" | "review" | "done" | "all";
 export const DELEGATION_FILTERS: { id: DelegationFilter; label: string; match: (status: DelegationStatus) => boolean }[] = [
+  { id: "all", label: "全部", match: () => true },
   { id: "active", label: "进行中", match: status => OPEN_DELEGATION.has(status) },
   { id: "review", label: "待验收", match: status => status === "delivered" },
   { id: "done", label: "已结束", match: status => status === "verified" || status === "cancelled" },
-  { id: "all", label: "全部", match: () => true },
 ];
 
 /** The hub qualifies IDs, while the paired desktop keeps local IDs unqualified. */

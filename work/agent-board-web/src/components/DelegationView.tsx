@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useId, useState } from "react";
 import {
-  ArrowRight, Check, CircleSlash, ClipboardCheck, Copy, FileCheck2, Plus,
-  RefreshCw, RotateCcw, Search, Send, ShieldAlert, Workflow, X,
+  ArrowDown, ArrowUpRight, Check, CheckCircle2, ChevronDown, CircleDashed, CircleSlash, ClipboardCheck,
+  Copy, FileCheck2, History, LoaderCircle, Monitor, Plus, RefreshCw, RotateCcw, Send, ShieldAlert, UserRound, Workflow,
 } from "lucide-react";
 import { DEMO, type DelegationAction } from "../api";
 import { ago, clock, dayLabel, TOOL_META } from "../format";
@@ -17,23 +17,54 @@ import "../collaboration.css";
 const descriptions = {
   dispatch: "确认发送", deliver: "登记交付", verify: "验收通过", reject: "退回修改", cancel: "停止跟踪", check: "核对回执",
 };
+const stateIcons = {
+  pending: Send, accepted: CircleDashed, working: LoaderCircle, delivered: ClipboardCheck,
+  verified: CheckCircle2, rejected: RotateCcw, cancelled: CircleSlash,
+};
+
 function Endpoint({ tool, title, task, onOpen }: {
   tool?: Delegation["toTool"]; title?: string; task?: Task; onOpen: (id: string) => void;
 }) {
-  const content = <>{tool && <ToolMark tool={tool} size={20} />}<span>{title || "我"}</span></>;
-  return task ? <button type="button" onClick={() => onOpen(task.id)} title={title}>{content}</button>
-    : <span title={title}>{content}</span>;
+  const name = title || "我";
+  const content = <>
+    {tool ? <ToolMark tool={tool} size={25} /> : <span className="del-person"><UserRound size={14} /></span>}
+    <span>{name}</span>
+  </>;
+  const description = tool ? TOOL_META[tool].name + " · " + name : name;
+  return task ? <button type="button" onClick={() => onOpen(task.id)} title={description} aria-label={`打开会话 ${description}`}>{content}</button>
+    : <span title={description}>{content}</span>;
+}
+
+function TaskField({ label, text, result }: { label: string; text: string; result?: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  const lines = text.split("\n");
+  const preview = Array.from(lines.slice(0, 3).join("\n"));
+  const long = preview.length > 140 || lines.length > 3;
+  return <div className={result ? "del-field is-result" : "del-field"}>
+    <dt>{label}</dt>
+    <dd>{long && !expanded ? preview.slice(0, 140).join("") + "…" : text}
+      {long && <button type="button" className="del-expand" aria-expanded={expanded} aria-label={`${expanded ? "收起" : "展开"}${label}`}
+        onClick={() => setExpanded(value => !value)}><ChevronDown size={15} /></button>}</dd>
+  </div>;
 }
 
 export function DelegationCard({ item, tasks, titleOf, now, onOpen, act, compact, enabled = false }: {
   item: Delegation; tasks: Map<string, Task>; titleOf: (task: Task) => string; now: number;
   onOpen: (id: string) => void; act: Collaboration["act"]; compact?: boolean; enabled?: boolean;
 }) {
+  const [showHistory, setShowHistory] = useState(false);
+  const historyId = useId();
+  const StateIcon = stateIcons[item.status];
   const [dialog, setDialog] = useState<{ action: DelegationAction; revision: number }>();
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState("");
   const [error, setError] = useState("");
+  useEffect(() => {
+    if (!result) return;
+    const timer = window.setTimeout(() => setResult(""), 2200);
+    return () => window.clearTimeout(timer);
+  }, [result]);
   const from = item.fromTaskId ? tasks.get(item.fromTaskId) : undefined;
   const to = item.toTaskId ? tasks.get(item.toTaskId) : undefined;
   const draft = item.status === "pending" || item.status === "rejected";
@@ -67,24 +98,41 @@ export function DelegationCard({ item, tasks, titleOf, now, onOpen, act, compact
         else setDialog({ action: kind, revision: item.revision });
       }}>{icon}</button>;
   }
-  return <article className="desk-sheet del-card">
-    <header><span className={`del-state ds-${item.status}`}>{item.delivery === "queued" && item.status === "accepted" ? "已排队" : DELEGATION_LABEL[item.status]}</span>
-      <h2>{item.title}</h2><time>{ago(item.updatedAt, now)}</time></header>
-    <div className="del-route">
-      <Endpoint tool={item.fromTool} title={from ? titleOf(from) : item.fromTitle} task={from} onOpen={onOpen} />
-      <ArrowRight size={15} /><Endpoint tool={item.toTool} title={to ? titleOf(to) : item.toTitle ?? TOOL_META[item.toTool].name} task={to} onOpen={onOpen} />
+  const device = to?.deviceName ?? item.toDevice;
+  const updated = <time title={new Date(item.updatedAt).toLocaleString()}>{ago(item.updatedAt, now)}</time>;
+  return <article className="del-card" aria-label={item.title}>
+    <header className="del-heading">
+      <span className={`del-state ds-${item.status}`}><StateIcon size={13} aria-hidden />
+        {item.delivery === "queued" && item.status === "accepted" ? "已排队" : DELEGATION_LABEL[item.status]}
+      </span>
+      <h2>{item.title}</h2>
+      {updated}
+    </header>
+    <div className="del-endpoints">
+      <div className="del-route">
+        <Endpoint tool={item.fromTool} title={from ? titleOf(from) : item.fromTitle} task={from} onOpen={onOpen} />
+        <ArrowDown className="route-arrow" size={13} aria-hidden />
+        <Endpoint tool={item.toTool} title={to ? titleOf(to) : item.toTitle ?? TOOL_META[item.toTool].name} task={to} onOpen={onOpen} />
+      </div>
+      <div className="del-meta">
+        {device && <span className="del-device" title={device}><Monitor size={12} /><span>{device}</span></span>}
+        {updated}
+      </div>
     </div>
-    {(to?.deviceName || item.toDevice) && <p className="desk-note">{to?.deviceName ?? item.toDevice}</p>}
-    <p className="del-copy">{item.instruction}</p>
-    {item.acceptanceCriteria && <p className="del-copy"><b>验收标准</b>{item.acceptanceCriteria}</p>}
-    {item.deliverable && <div className="del-result"><b>{item.status === "rejected" ? "上次交付" : "交付结果"}</b><p>{item.deliverable}</p></div>}
-    {item.reviewNote && <p className="del-copy"><b>{item.status === "verified" ? "验收意见" : "修改意见"}</b>{item.reviewNote}</p>}
-    {!closed && draft && !canSend && <p className="desk-note">目标会话暂时不能接收指令，可复制后手动转交。</p>}
-    {!closed && item.delivery === "unconfirmed" && <p className="desk-note">送达待确认，请核对回执。不会自动重发。</p>}
-    {!closed && ["interrupted", "rejected", "deleted"].includes(item.delivery ?? "") && <p className="desk-note">投递被拒绝、撤销或中止，请核对后再发送。</p>}
-    <footer>
-      <details><summary>进度记录</summary>{item.events?.map((evt, i) => <p key={i}>
-        <time>{dayLabel(evt.at, now)} {clock(evt.at)}</time> {evt.note ?? DELEGATION_LABEL[evt.status]}</p>)}</details>
+    <div className="del-brief">
+      <dl>
+        <TaskField label="任务指令" text={item.instruction} />
+        {item.acceptanceCriteria && <TaskField label="验收标准" text={item.acceptanceCriteria} />}
+        {item.deliverable && <TaskField result label={item.status === "rejected" ? "上次交付" : "交付结果"} text={item.deliverable} />}
+        {item.reviewNote && <TaskField label={item.status === "verified" ? "验收意见" : "修改意见"} text={item.reviewNote} />}
+      </dl>
+      {!closed && draft && !canSend && <p className="desk-note">目标会话暂时不能接收指令，可复制后手动转交。</p>}
+      {!closed && item.delivery === "unconfirmed" && <p className="desk-note">送达待确认，请核对回执。不会自动重发。</p>}
+      {!closed && ["interrupted", "rejected", "deleted"].includes(item.delivery ?? "") && <p className="desk-note">投递被拒绝、撤销或中止，请核对后再发送。</p>}
+    </div>
+    <div className="del-controls">
+      <button className="desk-icon del-history-toggle" type="button" title="进度记录" aria-label="进度记录" aria-expanded={showHistory}
+        aria-controls={historyId} onClick={() => setShowHistory(value => !value)}><History size={16} /></button>
       {!compact && <div className="collab-actions">
         <button type="button" className="desk-icon" title="复制指令" aria-label="复制指令" onClick={async () => {
           try { await navigator.clipboard.writeText(outgoing); setResult("已复制指令"); }
@@ -97,9 +145,15 @@ export function DelegationCard({ item, tasks, titleOf, now, onOpen, act, compact
               : control("check", <RefreshCw size={16} className={busy ? "spinning" : ""} />, true)}</>}
         </>}
       </div>}
-    </footer>
-    {result && <p className="desk-note" role="status">{result}</p>}
-    {error && !dialog && <p className="c-failed" role="alert">{error}</p>}
+    </div>
+    <div className="del-history" hidden={!showHistory} id={historyId}>
+      <strong>进度记录</strong>
+      {item.events?.length ? <ol>{item.events.map((evt, i) => <li key={i}>
+        <time>{dayLabel(evt.at, now)} {clock(evt.at)}</time><span>{evt.note ?? DELEGATION_LABEL[evt.status]}</span>
+      </li>)}</ol> : <span>暂无记录</span>}
+    </div>
+    {result && <span className="del-toast" role="status">{result}</span>}
+    {error && !dialog && <p className="c-failed del-feedback" role="alert">{error}</p>}
     {action && <Modal title={descriptions[action]} icon={<Workflow size={16} />} onClose={() => { if (!busy) setDialog(undefined); }}>
       <div className="api-form">
         <strong>{item.title}</strong><p className="desk-note">{destination}</p>
@@ -119,54 +173,67 @@ export function DelegationCard({ item, tasks, titleOf, now, onOpen, act, compact
   </article>;
 }
 
-export function DelegationView({ collab, tasks, now, open, onCreate, showApprovals, onApprovals, readOnly, initialFilter }: {
+export function DelegationView({ collab, tasks, now, open, onCreate, showApprovals, onApprovals, readOnly, initialFilter, search }: {
   initialFilter: DelegationFilter; collab: Collaboration; tasks: Task[]; now: number; open: (task: Task) => void; onCreate: () => void;
-  showApprovals: boolean; onApprovals: (show: boolean) => void; readOnly: boolean;
+  showApprovals: boolean; onApprovals: (show: boolean) => void; readOnly: boolean; search: string;
 }) {
   const [filter, setFilter] = useState<DelegationFilter>(initialFilter);
-  const [search, setSearch] = useState("");
   const approvals = tasks.filter(t => !t.meta?.archived && approvalOf(t));
   const byKey = new Map(tasks.map(t => [qualifiedId(t), t]));
   if (DEMO) for (const task of tasks) byKey.set(task.id, task);
   const term = search.trim().toLowerCase();
-  const visible = collab.items.filter(item => DELEGATION_FILTERS.find(f => f.id === filter)!.match(item.status) &&
-    (!term || [item.title, item.instruction, item.fromTitle, item.toTitle, item.toDevice].some(v => v?.toLowerCase().includes(term))));
-  return <>
-    <header className="desk-head"><div><h1>协作</h1>
-      <p>{DEMO ? "本机演示，不会联系真实会话" : readOnly ? "当前入口仅可查看审批线索" : collab.enabled ?
-        "同一同步主机上的设备共享协作单" : "协作接口暂不可用，请检查连接和主机版本"}</p></div>
+  const matches = (...fields: (string | undefined)[]) => !term || fields.some(v => v?.toLowerCase().includes(term));
+  const visibleApprovals = approvals.filter(task => matches(titleOf(task), task.deviceName, task.waiting?.text, task.headline, task.approval?.command));
+  const matching = collab.items.filter(item => {
+    if (!term) return true;
+    const from = item.fromTaskId ? byKey.get(item.fromTaskId) : undefined;
+    const to = item.toTaskId ? byKey.get(item.toTaskId) : undefined;
+    return matches(item.title, item.instruction, item.fromTitle, item.toTitle, item.toDevice, item.acceptanceCriteria,
+      item.deliverable, item.reviewNote, to?.deviceName, to?.meta?.alias, from?.meta?.alias);
+  });
+  const visible = matching.filter(item => DELEGATION_FILTERS.find(f => f.id === filter)!.match(item.status));
+  const add = collab.enabled && <button className="desk-icon collab-new" title="新建协作单" aria-label="新建协作单" onClick={onCreate}><Plus size={20} /></button>;
+  return <div className="collaboration">
+    <header className="desk-head">
+      <div><h1>协作</h1>
+        <p>{DEMO ? "演示模式，操作仅保存在本机" : readOnly ? "当前入口仅可查看审批线索" : collab.enabled ?
+          "同一同步主机上的设备共享协作单" : "协作接口暂不可用，请检查连接和主机版本"}</p>
+      </div>
       <div className="desk-head-actions">
         {collab.enabled && !DEMO && <button className="desk-icon" title="刷新协作单" aria-label="刷新协作单" onClick={collab.retry}><RefreshCw size={16} /></button>}
-        {collab.enabled && <button className="desk-icon accent" title="新建协作单" aria-label="新建协作单" onClick={onCreate}><Plus size={18} /></button>}
+        {add}
       </div>
     </header>
-    <div className="collab-tabs">
-      <button type="button" aria-pressed={!showApprovals} onClick={() => onApprovals(false)}><Workflow size={16} />协作单 {collab.items.length}</button>
-      <button type="button" aria-pressed={showApprovals} onClick={() => onApprovals(true)}><ShieldAlert size={16} />待审批 {approvals.length}</button>
-    </div>
-    {showApprovals ? <div className="collab-grid">
-      {approvals.map(task => <section key={task.id} className="desk-sheet">
-        <ApprovalRequest task={task} now={now} enabled={!readOnly && collab.enabled && fresh(task)} />
-        <button className="desk-text-button" onClick={() => open(task)}>原会话 <ArrowRight size={14} /></button>
-      </section>)}
-      {!approvals.length && <div className="desk-calm"><ClipboardCheck size={18} />当前没有待审批请求</div>}
-    </div> : <>
-      <div className="collab-filters">
-        <div className="seg">{DELEGATION_FILTERS.map(f => <button key={f.id} className={filter === f.id ? "on" : ""} aria-pressed={filter === f.id} onClick={() => setFilter(f.id)}>
-          {f.label} {collab.items.filter(item => f.match(item.status)).length}</button>)}</div>
-        <div className="search"><Search size={15} /><input placeholder="搜索协作单、设备或会话" value={search} aria-label="搜索协作单" onChange={e => setSearch(e.target.value)} />
-          {search && <button className="icon-btn" aria-label="清空协作搜索" onClick={() => setSearch("")}><X size={14} /></button>}</div>
+    <div className="collab-toolbar">
+      <div className="collab-tabs" role="group" aria-label="协作视图">
+        <button type="button" aria-pressed={!showApprovals} onClick={() => onApprovals(false)}><Workflow size={16} />协作单 <span>{collab.items.length}</span></button>
+        <button type="button" aria-pressed={showApprovals} onClick={() => onApprovals(true)}><ShieldAlert size={16} />待审批 <span>{approvals.length}</span></button>
       </div>
+      {!showApprovals && <div className="collab-filters" role="group" aria-label="筛选协作单">
+        {DELEGATION_FILTERS.map(f => <button key={f.id} aria-pressed={filter === f.id} onClick={() => setFilter(f.id)}>
+          {f.label} <span>{matching.filter(item => f.match(item.status)).length}</span></button>)}
+      </div>}
+    </div>
+    {showApprovals ? <div className="approval-list">
+      {visibleApprovals.map(task => <section key={task.id} className="desk-sheet">
+        <ApprovalRequest task={task} now={now} enabled={!readOnly && collab.enabled && fresh(task)} />
+        <button className="desk-icon approval-open" title="打开原会话" aria-label="打开原会话" onClick={() => open(task)}><ArrowUpRight size={17} /></button>
+      </section>)}
+      {!visibleApprovals.length && <div className="collab-empty"><ClipboardCheck size={29} /><h2>{term ? "没有匹配的请求" : "当前没有待审批请求"}</h2></div>}
+    </div> : <>
       {collab.error && <p role="alert" className="c-failed">{collab.error}</p>}
-      <div className="collab-grid">
+      <div className="collab-list">
         {visible.map(item => <DelegationCard key={item.id} item={item} tasks={byKey} titleOf={titleOf} now={now}
           act={collab.act} onOpen={id => { const t = tasks.find(row => row.id === id); if (t) open(t); }} enabled={collab.enabled} />)}
       </div>
       {!visible.length && <div className="collab-empty">
-        <Workflow size={32} />
-        <h2>{collab.loading ? "正在同步…" : collab.items.length ? "没有匹配的协作单" : "暂无协作单"}</h2>
-        {collab.enabled && !collab.items.length && <p>点右上角的加号，选择执行会话。先保存，再核对发送。</p>}
+        {collab.enabled && !collab.loading && !collab.items.length && !term ?
+          <button className="collab-start" type="button" onClick={onCreate} title="创建第一张协作单" aria-label="创建第一张协作单">
+            <span><UserRound size={22} /></span><i /><Plus size={20} /><i /><span><Workflow size={22} /></span>
+          </button> : <Workflow size={30} />}
+        <h2>{collab.loading ? "正在同步…" : collab.items.length || term ? "没有匹配的协作单" : "暂无协作单"}</h2>
+        {!collab.loading && collab.enabled && !collab.items.length && <p>点击加号，选择执行会话。保存后可预览指令并确认发送。</p>}
       </div>}
     </>}
-  </>;
+  </div>;
 }

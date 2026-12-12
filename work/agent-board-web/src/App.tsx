@@ -92,6 +92,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const [openedLaunch, setOpenedLaunch] = useState<string>();
   const [page, setPage] = useState(() => pageFromURL(new URLSearchParams(location.search)));
   const [delegate, setDelegate] = useState<{ from?: Task }>();
+  const [collabSearch, setCollabSearch] = useState("");
   const [showApprovals, setShowApprovals] = useState(false);
   const [reviewOnly, setReviewOnly] = useState(false);
   const [newCard, setNewCard] = useState(0);
@@ -237,7 +238,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   }
   function goTo(next: Page, task?: Task, push = true) {
     if (push && next !== page && !ANDROID) history.pushState(null, "", location.href);
-    if (next === "collaboration") { setReviewOnly(false); setShowApprovals(false); }
+    if (next === "collaboration") { setReviewOnly(false); setShowApprovals(false); setCollabSearch(""); }
     setPage(next);
     setLinkedHistory(task?.id);
     setTool("all");
@@ -458,7 +459,11 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   }), [data, deviceTasks, unreadFailures]);
 
   const nav = <WorkspaceNav page={page} onPage={goTo} alerts={workspace.incidents.length} issue={workspace.issue} />;
-  const desk = <Workspace newCard={newCard} reviewOnly={reviewOnly} collab={collab} allTasks={meta.tasks} showApprovals={showApprovals} onApprovals={show => {
+  const inCollaboration = page === "collaboration";
+  const searchValue = inCollaboration ? collabSearch : query;
+  const setSearch = inCollaboration ? setCollabSearch : searchTasks;
+  const desk = <Workspace collabSearch={collabSearch} newCard={newCard} reviewOnly={reviewOnly} collab={collab} allTasks={meta.tasks} showApprovals={showApprovals} onApprovals={show => {
+    setCollabSearch("");
     setShowApprovals(show);
     if (page === "home") setReviewOnly(!show);
   }}
@@ -486,9 +491,11 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
         <div className="top-right">
           <div className="search">
             <Search size={14} />
-            <input id="q" aria-label="搜索会话" placeholder="搜索会话、项目或 #标签" value={query} onChange={e => searchTasks(e.target.value)}
-              onKeyDown={event => { if (event.key === "Escape") searchTasks(""); }} />
-            {query ? <button className="icon-btn" onClick={() => searchTasks("")} aria-label="清空搜索"><X size={14} /></button> : <kbd>/</kbd>}
+            <input id="q" aria-label={inCollaboration ? (showApprovals ? "搜索待审批" : "搜索协作单") : "搜索会话"}
+              placeholder={inCollaboration ? (showApprovals ? "搜索请求、设备或会话" : "搜索协作单、设备或会话") : "搜索会话、项目或 #标签"}
+              value={searchValue} onChange={e => setSearch(e.target.value)}
+              onKeyDown={event => { if (event.key === "Escape") setSearch(""); }} />
+            {searchValue ? <button className="icon-btn" onClick={() => setSearch("")} aria-label="清空搜索"><X size={14} /></button> : <kbd>/</kbd>}
           </div>
           {summary && (
             <span className={`summ${summary.error ? " err" : ""}`} title={summaryHint}>

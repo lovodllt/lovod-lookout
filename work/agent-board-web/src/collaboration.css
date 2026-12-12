@@ -1,52 +1,159 @@
-.collab-tabs, .collab-shortcuts, .collab-actions, .collab-filters, .del-route, .del-card header, .del-card footer {
-  display: flex; align-items: center; gap: 10px; min-width: 0;
-}
-.collab-tabs { border-bottom: 1px solid var(--line); gap: 22px; margin-bottom: 18px; }
-.collab-tabs button, .collab-shortcuts button {
-  display: inline-flex; align-items: center; gap: 7px; min-height: 42px; padding: 0 4px;
-  font-weight: 600; color: var(--text-2); border-bottom: 2px solid transparent;
-}
-.collab-tabs button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.collab-shortcuts, .collab-actions { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.collab-shortcuts button { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; }
 .collab-shortcuts { margin: -8px 0 16px; gap: 8px; flex-wrap: wrap; }
 .collab-shortcuts button {
   padding: 6px 12px; min-height: 36px; color: var(--accent); background: var(--panel);
   border: 1px solid var(--select-line); border-radius: 8px; font-size: 12px;
 }
 .collab-shortcuts button:hover { background: var(--select); }
-.collab-filters { margin-bottom: 18px; justify-content: space-between; flex-wrap: wrap; }
-.collab-filters .seg { width: min(100%, 396px); }
-.collab-filters .seg button { height: 32px; }
-.collab-filters .search { background: var(--panel); min-height: 37px; }
-.collab-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(440px, 100%), 1fr)); align-items: start; }
-.collab-grid:has(> :only-child) { grid-template-columns: minmax(0, 780px); }
-.collab-empty { color: var(--text-3); padding: 9vh 10px; text-align: center; line-height: 1.75; }
-.collab-empty h2 { color: var(--text); font-size: 16px; margin: 10px auto; }
-.collab-empty p { margin: 0 auto; }
-.del-card > header h2 { display: block; flex: 1; min-width: 0; font-size: 15px; min-height: auto; }
-.del-state { box-sizing: border-box; padding: 3px 7px; font-size: 11px; border-radius: 5px; font-weight: 650; color: var(--text-2); background: var(--neutral-bg); flex: none; }
+
+/* The list uses the available reading width, independent of the number of tickets. */
+.collaboration { container-type: inline-size; }
+.collaboration .desk-head { margin-bottom: 14px; }
+.collaboration .desk-head > div:first-child { display: flex; align-items: baseline; gap: 13px; flex-wrap: wrap; }
+.collaboration .desk-head p { margin: 0; font-size: 12.5px; }
+.collaboration .collab-new { color: white; background: var(--primary); border-color: transparent; }
+.collaboration .collab-new:hover { filter: brightness(1.12); }
+.collab-toolbar, .collab-tabs, .collab-filters, .collab-tabs button, .collab-filters button {
+  display: flex; align-items: center; min-width: 0;
+}
+.collab-toolbar { justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); margin-bottom: 17px; }
+.collab-tabs { gap: 23px; }
+.collab-tabs button {
+  position: relative; font-size: 14px; font-weight: 550; gap: 7px; min-height: 52px; color: var(--text-2); white-space: nowrap;
+}
+.collab-tabs button[aria-pressed=true] { color: var(--accent); font-weight: 650; }
+.collab-tabs button[aria-pressed=true]::after { content: ""; position: absolute; inset: auto 0 -1px; height: 3px; border-radius: 2px; background: currentColor; }
+.collab-tabs span { min-width: 21px; background: var(--line-2); border-radius: 7px; text-align: center; font-size: 11px; padding: 2px 6px; }
+.collab-tabs button[aria-pressed=true] span { background: var(--select); }
+.collab-filters { gap: 2px; padding: 3px; border-radius: 9px; background: var(--line-2); }
+.collab-filters button {
+  gap: 6px; min-height: 29px; justify-content: center; padding: 0 13px;
+  border-radius: 6px; font-size: 12px; color: var(--text-2); white-space: nowrap;
+}
+.collab-filters span { color: var(--text-3); font-size: 11px; }
+.collab-filters button[aria-pressed=true] { color: var(--accent); background: var(--panel); font-weight: 650; box-shadow: 0 1px 3px #101d4012; }
+.collab-filters button[aria-pressed=true] span { color: inherit; }
+.collab-filters button:hover, .collab-tabs button:hover { color: var(--accent); }
+.collab-list, .approval-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.collab-list:empty { display: none; }
+.collab-empty {
+  padding: clamp(42px, 9vh, 110px) 20px; text-align: center; color: var(--text-3); border: 1px dashed var(--line);
+  background: var(--panel); border-radius: 14px;
+}
+.collab-empty > svg { color: var(--accent); }
+.collab-start { display: inline-flex; align-items: center; justify-content: center; height: 64px; color: var(--text-3); }
+.collab-start > span { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 13px; border: 1px solid var(--line); background: var(--panel-2); }
+.collab-start i { width: 25px; border-top: 2px dotted var(--select-line); }
+.collab-start > svg { box-sizing: content-box; padding: 12px; color: var(--accent); background: var(--select); border-radius: 50%; }
+.collab-start:hover > svg { background: var(--primary); color: white; }
+.collab-empty h2 { color: var(--text); font-size: 16px; margin: 12px auto 5px; }
+.collab-empty p { margin: 0 auto; line-height: 1.7; max-width: 34em; }
+.del-card {
+  min-width: 0; position: relative; display: grid; grid-template-columns: minmax(226px, 27%) minmax(0, 1fr) auto;
+  grid-template-areas: "heading heading controls" "route brief brief" "history history history" "feedback feedback feedback";
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 13px 21px 18px; box-shadow: var(--shadow);
+}
+.del-heading { grid-area: heading; min-width: 0; display: flex; gap: 12px; align-items: center; }
+.del-heading h2 { text-wrap: pretty; font-size: 16px; line-height: 1.45; font-weight: 650; margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.del-card time { flex: none; font-size: 12px; color: var(--text-3); }
+.del-heading time { margin-left: auto; padding: 0 18px 0 4px; }
+.del-state {
+  display: inline-flex; gap: 5px; align-items: center; flex: none; border-radius: 6px; padding: 4px 8px;
+  font-size: 12px; line-height: 1.35; font-weight: 600; color: var(--text-2); background: var(--neutral-bg);
+}
 .ds-accepted, .ds-pending { color: var(--accent); background: var(--select); }
 .ds-delivered, .ds-rejected { color: color-mix(in srgb, var(--needs) 72%, var(--text)); background: var(--needs-bg); }
 .ds-working { color: var(--working); background: var(--working-bg); }
-.del-route { margin-top: 13px; font-size: 12px; color: var(--text-2); }
-.del-route > svg { color: var(--text-3); flex: none; }
-.del-route > :is(button,span) { flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 6px; }
-.del-route button { min-height: 30px; }
-.del-route button:hover { color: var(--accent); text-decoration: underline; }
-.del-route > :is(button,span) > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.del-card time { color: var(--text-3); font-size: 11px; flex: none; }
-.del-copy, .del-result p, .approval-info p { font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 12px 0; line-height: 1.7; color: var(--text-2); }
-.del-copy b, .del-result b { display: block; font-size: 12px; color: var(--text); font-weight: 600; }
-.del-result { padding: 10px 12px; background: var(--panel-2); border-left: 3px solid var(--select-line); border-radius: 5px; }
-.del-result p { margin: 4px 0 0; max-height: 175px; overflow-y: auto; }
-.del-card footer { border-top: 1px solid var(--line-2); padding-top: 11px; margin-top: 14px; flex-wrap: wrap; align-items: start; }
-.del-card details { flex: 1; min-width: 90px; color: var(--text-3); font-size: 12px; }
-.del-card details[open] { flex-basis: 100%; }
-.del-card summary { cursor: pointer; line-height: 36px; }
-.del-card details time { margin-right: 5px; }
-.collab-actions { margin-left: auto; justify-content: end; gap: 6px; }
-.collab-actions .desk-icon { flex: none; }
+.del-controls { grid-area: controls; min-width: 190px; display: flex; align-items: center; gap: 3px; }
+.del-controls .collab-actions { gap: 3px; }
+.del-controls .desk-icon { width: 33px; height: 33px; border-color: transparent; color: var(--text-3); background: transparent; }
+.del-controls .desk-icon:hover, .del-controls [aria-expanded=true] { color: var(--accent); background: var(--select); }
+.del-controls .desk-icon.accent { margin-left: 4px; color: var(--accent); background: var(--select); border-color: var(--select-line); }
+.del-controls .desk-icon.accent:hover:not(:disabled) { border-color: var(--accent); }
+.del-controls .del-history-toggle { position: relative; margin-right: 9px; }
+.del-history-toggle::after { content: ""; position: absolute; right: -7px; height: 15px; width: 1px; background: var(--line); }
+.del-endpoints, .del-brief { margin-top: 14px; min-width: 0; }
+.del-endpoints { grid-area: route; padding-right: 18px; }
+.del-route { display: flex; flex-direction: column; align-items: start; font-size: 13px; }
+.del-route > :is(button,span) {
+  display: flex; gap: 9px; align-items: center; max-width: 100%; min-width: 0; color: var(--text-2);
+}
+.del-route > :is(button,span) > span:last-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.del-person { display: grid; flex: none; place-items: center; width: 25px; height: 25px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel-2); }
+.del-route button:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.del-route .route-arrow { flex: none; margin: 1px 0 1px 6px; color: var(--text-3); }
+.del-meta { display: flex; align-items: center; gap: 8px; margin-top: 4px; padding-left: 34px; }
+.del-meta time { display: none; }
+.del-device { display: flex; align-items: center; min-width: 0; gap: 5px; color: var(--text-3); font-size: 11.5px; }
+.del-device span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.del-device svg { flex: none; }
+.del-brief { grid-area: brief; padding: 1px 0 1px 23px; border-left: 1px solid var(--line-2); }
+.del-brief dl { display: grid; gap: 8px; margin: 0; }
+.del-field { display: grid; grid-template-columns: 4.3em minmax(0, 1fr); gap: 12px; align-items: baseline; font-size: 13px; }
+.del-field dt { color: var(--text-3); font-size: 12px; font-weight: 550; }
+.del-field dd, .del-copy { color: var(--text-2); line-height: 1.65; margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.del-field:first-child dd { color: var(--text); }
+.del-field.is-result dt { color: var(--accent); }
+.del-field.is-result dd { color: var(--text); }
+.del-expand { display: inline-grid; place-items: center; vertical-align: middle; padding: 2px 5px; border-radius: 5px; color: var(--accent); background: var(--select); }
+.del-expand[aria-expanded=true] svg { transform: rotate(180deg); }
+.del-toast { position: absolute; top: 51px; right: 20px; z-index: 1; max-width: 85%; padding: 6px 10px; border-radius: 7px; color: var(--panel); background: var(--text); font-size: 12px; pointer-events: none; }
+.del-feedback { grid-area: feedback; margin: 10px 0 0; overflow-wrap: anywhere; }
+.del-history { grid-area: history; font-size: 12px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line-2); }
+.del-history strong { font-weight: 600; margin-right: 10px; }
+.del-history ol { margin: 8px 0 0; padding: 0; list-style: none; }
+.del-history li { display: flex; align-items: baseline; column-gap: 20px; padding: 5px 0 5px 17px; position: relative; overflow-wrap: anywhere; color: var(--text-2); }
+.del-history li::before { content: ""; position: absolute; left: 0; top: 11px; width: 6px; height: 6px; background: var(--text-3); border-radius: 50%; }
+.del-history li:last-child::before { background: var(--accent); }
+.del-history li:not(:last-child)::after { content: ""; position: absolute; left: 2.5px; top: 19px; bottom: -9px; width: 1px; background: var(--line); }
+.approval-list .desk-sheet { position: relative; }
+.approval-list .approval-open { position: absolute; top: 12px; right: 15px; }
+.approval-list .approval-info { padding-right: 44px; }
+.approval-list .approval-card { margin-bottom: 0; }
+.approval-card .collab-actions { justify-content: end; }
+.approval-info p { font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; line-height: 1.7; color: var(--text-2); }
+@container (max-width: 760px) {
+  .collaboration .desk-head > div:first-child { display: grid; gap: 3px; }
+  .collaboration .desk-head { margin-bottom: 6px; }
+  .collab-toolbar { flex-direction: column; align-items: stretch; gap: 10px; border: none; margin-bottom: 12px; }
+  .collab-tabs { border-bottom: 1px solid var(--line); }
+  .collab-tabs button { min-height: 44px; font-size: 13px; }
+  .collab-filters button { flex: 1; gap: 4px; padding-inline: 3px; min-height: 38px; }
+  .del-card {
+    padding: 14px 15px 9px; grid-template-columns: minmax(0,1fr);
+    grid-template-areas: "heading" "route" "brief" "controls" "history" "feedback";
+  }
+  .del-heading { gap: 8px; align-items: start; }
+  .del-heading h2 { font-size: 15px; flex: 1; }
+  .del-heading time { display: none; }
+  .del-state { font-size: 11px; padding: 4px 6px; gap: 4px; }
+  .del-endpoints { padding-right: 0; margin-top: 4px; }
+  .del-route { flex-direction: row; align-items: center; gap: 7px; }
+  .del-toast { top: auto; bottom: 57px; right: 12px; }
+  .del-route .route-arrow { margin: 0; transform: rotate(-90deg); }
+  .del-meta { padding-left: 0; margin: 0; }
+  .del-meta time { display: inline; font-size: 11.5px; margin-left: auto; }
+  .del-route > :is(button,span) { gap: 6px; font-size: 12px; }
+  .del-route > span { min-height: 44px; }
+  .del-route > :is(button,span) > span:last-child { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .del-brief { padding: 0; border-left: 0; margin: 11px 0 12px; }
+  .del-field { font-size: 13px; gap: 6px; grid-template-columns: 52px minmax(0,1fr); }
+  .del-controls { justify-content: space-between; padding-top: 6px; border-top: 1px solid var(--line-2); }
+  .del-history-toggle::after { display: none; }
+  .del-history { margin-top: 7px; padding-top: 10px; }
+  .del-history li { column-gap: 11px; }
+  .del-expand { min-height: 32px; min-width: 36px; }
+}
+@media (max-width: 820px) {
+  .app .del-controls .desk-icon { width: 44px; height: 44px; }
+}
+@container (max-width: 340px) {
+  .del-card { padding-inline: 11px; }
+  .collab-filters button { font-size: 11px; }
+  .collab-tabs { gap: 14px; }
+}
 .approval-info strong { font-size: 14px; overflow-wrap: anywhere; }
-.approval-info p { margin: 6px 0; }
 .approval-info > p:first-of-type { color: var(--text-3); font-size: 12px; }
 .approval-info pre, .del-preview {
   font-size: 12.5px; line-height: 1.65; margin: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere;
@@ -68,17 +175,18 @@
   .app > nav.desk-nav button { font-size: 10.5px; min-width: 0; }
   .app > nav.desk-nav button span { white-space: nowrap; }
   .app .collab-actions .desk-icon { width: 44px; height: 44px; }
-  .collab-grid { gap: 10px; }
-  .del-card summary { line-height: 44px; }
-  .collab-filters > .seg, .collab-filters .search { width: 100%; }
-  .collab-filters .seg button { padding: 0 4px; min-height: 40px; }
   .api-dialog .api-form :is(input:not([type="checkbox"]),select,textarea) { font-size: 16px; min-height: 44px; }
-  .api-dialog .api-actions button, .collab-shortcuts button, .del-route button, .collab-grid .desk-text-button { min-height: 44px; }
-  .del-card header { flex-wrap: wrap; }
+  .api-dialog .api-actions button, .collab-shortcuts button, .del-route button { min-height: 44px; }
   .app .detail-head .detail-actions { gap: 1px; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .del-state, .del-card details[open] p { animation: desk-step .16s ease-out; }
+  .del-history:not([hidden]), .del-state, .del-toast { animation: desk-step .16s ease-out; }
+  .del-card { transition: border-color .16s, box-shadow .16s; }
+  .del-card:focus-within { border-color: var(--select-line); }
+  .collab-start > svg { transition: transform .16s, background-color .16s; }
+  .collab-start:hover > svg { transform: scale(1.07); }
+  .del-expand svg { transition: transform .15s; }
+  .ds-working > svg { animation: spin 3.2s linear infinite; }
 }
 
 .approval-risk { margin-left: 9px; padding: 2px 6px; border-radius: 5px; background: var(--failed-bg); color: var(--failed); font-size: 12px; }

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { Mic, Settings2, X } from "lucide-react";
+import { Check, Mic, Monitor, Moon, Settings2, Sun, X } from "lucide-react";
 import { dictation, dictationError, type DictationStatus } from "../dictation";
+import { accents, type Accent, type useAppearance } from "../useAppearance";
 import { ANDROID } from "../boardTransport";
 import type { NotificationStatus } from "../sessionNotifications";
 import { defaultNoticePreferences, type NoticePreferences } from "../../../agent-board-desktop/sessionNotices.mjs";
@@ -16,8 +17,31 @@ const dictationNotes: Record<DictationStatus["provider"], { available: string; u
   unsupported: { available: "", unavailable: "当前平台未提供可调用的系统听写。" },
 };
 
-export function SessionSettings({ preferences, voiceInput, voiceStatusError, onVoiceToggle, onSave, onClose,
+function AppearanceSettings({ theme, mode, setMode, accent, setAccent, saveFailed }: ReturnType<typeof useAppearance>) {
+  return <div className="api-form appearance-settings">
+    <strong>显示模式</strong>
+    <div className="appearance-options" role="group" aria-label="显示模式">
+      {([["light", "浅色", Sun], ["dark", "深色", Moon], ["system", "跟随系统", Monitor]] as const).map(([key, label, Icon]) =>
+        <button key={key} type="button" aria-pressed={mode === key} onClick={() => setMode(key)}>
+          <Icon size={17} aria-hidden />{label}
+        </button>)}
+    </div>
+    <strong>强调色</strong>
+    <div className="appearance-options" role="group" aria-label="强调色">
+      {(Object.keys(accents) as Accent[]).map(key =>
+        <button key={key} type="button" aria-pressed={accent === key} onClick={() => setAccent(key)}>
+          <span className="swatch" data-accent={key} aria-hidden>{accent === key && <Check size={13} strokeWidth={3} />}</span>
+          {accents[key]}
+        </button>)}
+    </div>
+    <p className="api-note" role="status">{saveFailed ? "当前无法保存外观设置，刷新后可能恢复默认。" :
+      `当前为${theme === "dark" ? "深色" : "浅色"}模式，外观设置仅保存在此客户端。`}</p>
+  </div>;
+}
+
+export function SessionSettings({ appearance, preferences, voiceInput, voiceStatusError, onVoiceToggle, onSave, onClose,
   notifications, notificationsError, onNotificationChange }: {
+  appearance: ReturnType<typeof useAppearance>;
   preferences: SessionPreferences; onSave: (value: SessionPreferences) => void; onClose: () => void;
   voiceInput?: DictationStatus; voiceStatusError: boolean; onVoiceToggle: (enabled: boolean) => Promise<void>;
   notifications?: NotificationStatus; notificationsError: boolean;
@@ -33,7 +57,7 @@ export function SessionSettings({ preferences, voiceInput, voiceStatusError, onV
   const [error, setError] = useState("");
   const [voiceSaving, setVoiceSaving] = useState(false);
   const [voiceError, setVoiceError] = useState("");
-  const [section, setSection] = useState<"session" | "notifications">("session");
+  const [section, setSection] = useState<"session" | "notifications" | "appearance">("session");
   const [noticeSaving, setNoticeSaving] = useState(false);
   const [noticeError, setNoticeError] = useState("");
   const notice = notifications?.preferences ?? defaultNoticePreferences;
@@ -78,8 +102,10 @@ export function SessionSettings({ preferences, voiceInput, voiceStatusError, onV
     <div className="settings-sections" role="group" aria-label="设置分类">
       <button type="button" aria-pressed={section === "session"} onClick={() => setSection("session")}>会话</button>
       <button type="button" aria-pressed={section === "notifications"} onClick={() => setSection("notifications")}>提醒</button>
+      <button type="button" aria-pressed={section === "appearance"} onClick={() => setSection("appearance")}>外观</button>
     </div>
-    {section === "session" ? <form className="api-form" onSubmit={save}>
+    {section === "appearance" && <AppearanceSettings {...appearance} />}
+    {section === "session" && <form className="api-form" onSubmit={save}>
       {dictation && <>
         <label className="session-voice-toggle">
           <Mic size={16} aria-hidden="true" />
@@ -120,7 +146,8 @@ export function SessionSettings({ preferences, voiceInput, voiceStatusError, onV
       <p className="api-note">包括命令和输出，达到上限后保留最新的记录。</p>
       {error && <p className="api-result" role="alert">{error}</p>}
       <div className="api-actions"><button type="submit" className="api-primary">保存设置</button></div>
-    </form> : <div className="api-form notice-settings">
+    </form>}
+    {section === "notifications" && <div className="api-form notice-settings">
       <label className="notice-setting-row">
         <span>启用系统提醒</span>
         <input type="checkbox" role="switch" checked={notice.enabled} disabled={!notifications?.available || notificationsError || noticeSaving}

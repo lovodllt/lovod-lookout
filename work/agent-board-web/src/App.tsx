@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Archive, ArrowLeft, Link2, Pin, RefreshCw, X, Monitor, Moon, Search, Sun, WifiOff, Sparkles, Radar } from "lucide-react";
 import { DEMO, useSnapshot, useTimeline } from "./api";
+import { useAppearance } from "./useAppearance";
 import { useSessionMeta } from "./useSessionMeta";
 import { SessionMetaDialog, type MetaEditMode } from "./components/SessionMetaDialog";
 import { matchesTags, splitQuery } from "./logic/meta";
@@ -59,15 +60,6 @@ function useNow(ms = 1000) {
   return now;
 }
 
-function useTheme() {
-  const [theme, setTheme] = useState<"light" | "dark">(() =>
-    (new URLSearchParams(location.search).get("theme") as "light" | "dark") ||
-    (localStorage.getItem("board-theme") as "light" | "dark") ||
-    (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
-  useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem("board-theme", theme); }, [theme]);
-  return [theme, setTheme] as const;
-}
-
 export default function App({ onConnectionSettings }: { onConnectionSettings?: () => void }) {
   const snap = useSnapshot();
   const offline = !snap.data && !!snap.error;
@@ -76,7 +68,8 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const [edit, setEdit] = useState<{ task: Task; mode: MetaEditMode }>();
   const [shelf, setShelf] = useState<"current" | "pinned" | "archived">("current");
   const now = useNow();
-  const [theme, setTheme] = useTheme();
+  const appearance = useAppearance();
+  const { theme, setMode } = appearance;
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sessionSettingsOpen, setSessionSettingsOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationStatus>();
@@ -417,7 +410,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
           </button>}
           {onConnectionSettings && <button type="button" className="icon-btn connection-entry" onClick={onConnectionSettings}
             title="连接设置" aria-label="连接设置" aria-haspopup="dialog">{snap.error ? <WifiOff size={17} /> : <Link2 size={17} />}</button>}
-          <button className="icon-btn lg" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} title="切换主题">
+          <button className="icon-btn lg" onClick={() => setMode(theme === "dark" ? "light" : "dark")} title="切换主题">
             {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
           </button>
         </div>
@@ -483,7 +476,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
         onClose={() => { meta.clearError(); setEdit(undefined); }}
         onSave={async patch => { if (await meta.update(edit.task, patch)) setEdit(undefined); }} />}
       {settingsOpen && !readOnly && <ApiSettings onClose={() => setSettingsOpen(false)} />}
-      {sessionSettingsOpen && <SessionSettings preferences={preferences} voiceInput={voiceInput} voiceStatusError={voiceStatusError}
+      {sessionSettingsOpen && <SessionSettings appearance={appearance} preferences={preferences} voiceInput={voiceInput} voiceStatusError={voiceStatusError}
         notifications={notifications} notificationsError={notificationsError} onNotificationChange={async (value, requestPermission) =>
           setNotifications(await saveNotifications(value, requestPermission))}
         onVoiceToggle={setVoiceEnabled} onClose={() => setSessionSettingsOpen(false)} onSave={value => {

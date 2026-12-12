@@ -1,0 +1,273 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
+import type { IncomingMessage } from 'node:http';
+import { dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { limitedBytes, SyncError, type BoardReply } from './syncProtocol.ts';
+import { assignmentsOf, budgetIssue, complete, planning, work } from './teamFlow.ts';
+import type { TeamChange, TeamDraft, TeamJob, TeamParticipant, TeamProject } from './teamTypes.ts';
+import type { ConversationEntry, Task } from './types.ts';
+
+type Target = Pick<Task,'id'|'tool'|'surface'|'title'|'project'|'status'|'meta'> & {
+  deviceName?: string; deviceOnline?: boolean; deviceReconnecting?: boolean; deviceDataStale?: boolean;
+};
+type Provider = {
+  tasks: () => Target[] | Promise<Target[]>;
+  exchange: (id: string, query: string, body?: string) => Promise<BoardReply>;
+};
+type Receipt = { id: string; state: string; conversationMessageId?: string; detail?: string };
+type Page = {
+  mode?: string; reason?: string; messages?: Receipt[]; conversation?: ConversationEntry[];
+  receipt?: Receipt; turnUsage?: { turnId: string; input: number; output: number };
+};
+const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/;
+const active = (p: TeamProject) => !p.paused && ['planning', 'running', 'summary'].includes(p.stage);
+function fail(message: string): never { throw new SyncError(400, message); }
+function field(value: unknown, max: number, required = false) {
+  if (typeof value !== 'string' || value.length > max || value.includes('\0') || (required && !value.trim()))
+    fail('请检查必填项和文本长度。');
+  return value.trim();
+}
+function limits(rounds: number, budget: number) {
+  if (![0, 1, 2].includes(rounds) || !Number.isSafeInteger(budget) || budget < 0 || budget > 10_000_000)
+    fail('请选择 0 到 2 次咨询，Token 预算须为非负整数，最多一千万。');
+  return { rounds, budget };
+}
+const online = (t?: Target) => t && !t.meta?.archived && t.deviceOnline !== false && !t.deviceReconnecting && !t.deviceDataStale;
+const trusted = (t: Target) => (t.tool === 'codex' && ['CLI','桌面端','IDE 扩展','Codex 客户端'].includes(t.surface))
+  || (t.tool === 'gemini' && t.surface === 'Antigravity CLI');
+
+function createProject(d: TeamDraft, tasks: Target[]): TeamProject {
+  const seen = new Set<string>();
+  function participant(id: string, key: string, hint = ''): TeamParticipant {
+    const t = tasks.find(t => t.id === id);
+    if (!t || !id.includes('|') || !online(t) || !trusted(t)) fail('会话不可用，请选择在线且能收发消息的会话。');
+    if (seen.has(id)) fail('领导者和各成员必须使用不同的会话。');
+    seen.add(id);
+    return { id, key, title: (t.meta?.alias || t.title).slice(0,100), device: (t.deviceName || '本机').slice(0,72),
+      tool: t.tool, project: (t.project || '').slice(0,80), hint: field(hint, 160) };
+  }
+  if (!Array.isArray(d.members) || !d.members.length || d.members.length > 8) fail('请选择 1 到 8 位候选成员。');
+  const goal = field(d.goal, 1400, true);
+  const now = Date.now();
+  const p: TeamProject = { id: d.id, title: field(d.title, 80) || goal.split('\n')[0].slice(0, 50), goal, notes: field(d.notes, 1100),
+    revision: 1, createdAt: now, updatedAt: now, stage: 'planning', paused: false, ...limits(d.rounds, d.budget),
+    leader: participant(d.leader, 'L'), members: d.members.map((m,i) => participant(m?.id, 'M' + (i+1), m?.hint)),
+    assignments: {}, jobs: [] };
+  p.jobs.push(planning(p));
+  return p;
+}
+
+function change(p: TeamProject, c: TeamChange) {
+  if (p.stage === 'verified' || p.stage === 'cancelled') fail('项目已结束。');
+  if (c.action === 'cancel') { p.stage = 'cancelled'; p.paused = false; return; }
+  if (c.action === 'verify' && p.stage === 'delivered') { p.stage = 'verified'; return; }
+  if (c.action === 'approve' && p.stage === 'review') {
+    Object.assign(p, limits(c.rounds, c.budget));
+    p.assignments = assignmentsOf(p, c.assignments);
+    p.warning = undefined;
+    p.stage = 'running';
+    for (const [key, text] of Object.entries(p.assignments)) p.jobs.push(work(p, key, text));
+    return;
+  }
+  if (c.action === 'pause' && active(p)) { p.paused = true; return; }
+  if (c.action === 'resume' && p.paused) { p.paused = false; return; }
+  if (c.action === 'budget' && (active(p) || p.paused)) { Object.assign(p, limits(p.rounds, c.budget)); return; }
+  if ((c.action === 'record' || c.action === 'retry') && active(p)) {
+    const j = p.jobs.find(x => x.id === c.job && x.state === 'blocked');
+    if (!j) fail('任务状态已变化。');
+    if (c.action === 'record') {
+      complete(p, j, field(c.result, 2400, true), true);
+      return;
+    }
+    if (!j.canRetry) fail('无法确定上次投递结果，请核对原会话。');
+    Object.assign(j, { id: randomUUID(), state: 'ready', sentAt: undefined, canRetry: undefined, note: undefined });
+    return;
+  }
+  fail('当前阶段不能执行此操作。');
+}
+
+function block(j: TeamJob, note: string, canRetry = false) {
+  j.state = 'blocked';
+  j.note = note;
+  j.canRetry = canRetry;
+}
+function acceptReceipt(p: TeamProject, j: TeamJob, receipt: Receipt | undefined, page?: Page) {
+  if (!receipt || receipt.id !== j.id) {
+    if (Date.now() - j.sentAt! > 120_000) block(j, '没有找到本次回执，请核对原会话。系统不会重发。');
+    else j.note = '等待核对回执，不会重复投递。';
+    return;
+  }
+  if (['rejected','interrupted','deleted'].includes(receipt.state)) {
+    block(j, receipt.detail || '会话拒绝、撤销或中断了这条消息。', true);
+    return;
+  }
+  if (receipt.state === 'completed') {
+    const entries = page?.conversation ?? [];
+    const user = receipt.conversationMessageId && entries.find(m => m.id === receipt.conversationMessageId && m.role === 'user');
+    const turn = user && user.turnId;
+    const role = [p.leader,...p.members].find(m => m.key === j.to);
+    const answer = turn && entries.findLast(m => m.turnId === turn && m.role === 'assistant' &&
+      (m.phase === 'final' || (role?.tool === 'gemini' && !m.phase)) && !!m.text?.trim());
+    if (!answer) {
+      if (page && Date.now() - j.sentAt! > 60_000) block(j, '回合已完成，尚未匹配原消息的最终回复。请打开会话核对。');
+      else j.note = '正在匹配本轮回复';
+      return;
+    }
+    const usage = page?.turnUsage;
+    if (usage && usage.turnId === turn && [usage.input, usage.output].every(n => Number.isSafeInteger(n) && n >= 0))
+      j.tokens = usage.input + usage.output;
+    complete(p, j, answer.text);
+    return;
+  }
+  if (receipt.state === 'queued' || receipt.state === 'processing') {
+    j.state = receipt.state;
+    j.note = receipt.detail;
+  } else if (Date.now() - j.sentAt! > 120_000) block(j, '回执仍未确认，请核对原会话。系统不会重发。');
+}
+
+export function createTeamProjects(file: string, provider: Provider, interval = 4000) {
+  let db: DatabaseSync | undefined;
+  let busy = false;
+  let closed = false;
+  const checked = new Map<string, number>();
+  function store() {
+    if (db) return db;
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    closeSync(openSync(file, 'a', 0o600));
+    db = new DatabaseSync(file);
+    db.exec('PRAGMA busy_timeout=1000; CREATE TABLE IF NOT EXISTS teams(id TEXT PRIMARY KEY, revision INTEGER, updated INTEGER, active INTEGER, signature TEXT, data TEXT)');
+    return db;
+  }
+  function load(id: string) {
+    const record = store().prepare('SELECT data FROM teams WHERE id=?').get(id);
+    if (!record) throw new SyncError(404, '没有找到协作项目。');
+    return JSON.parse(String(record.data)) as TeamProject;
+  }
+  function save(p: TeamProject) {
+    const old = p.revision++;
+    p.updatedAt = Date.now();
+    const out = store().prepare('UPDATE teams SET revision=?, updated=?, active=?, data=? WHERE id=? AND revision=?')
+      .run(p.revision, p.updatedAt, Number(active(p)), JSON.stringify(p), p.id, old);
+    if (!out.changes) throw new SyncError(409, '项目已更新，请刷新后核对。');
+    return p;
+  }
+  async function create(d: TeamDraft) {
+    if (!uuid.test(d?.id)) fail('无效的项目编号。');
+    const signature = createHash('sha256').update(JSON.stringify(d)).digest('hex');
+    const p = createProject(d, await provider.tasks());
+    const s = store();
+    s.prepare('INSERT OR IGNORE INTO teams VALUES (?,?,?,?,?,?)').run(p.id, 1, p.updatedAt, 1, signature, JSON.stringify(p));
+    if (s.prepare('SELECT signature FROM teams WHERE id=?').get(p.id)?.signature !== signature)
+      throw new SyncError(409, '此项目编号已使用。');
+    return load(p.id);
+  }
+  function update(id: string, revision: number, c: TeamChange) {
+    const p = load(id);
+    if (revision !== p.revision) throw new SyncError(409, '项目已更新，请刷新后核对。');
+    change(p, c);
+    return save(p);
+  }
+  // Re-read after every network wait. A pause, cancellation, or another dispatcher may have won.
+  function modify(id: string, jobId: string, apply: (p: TeamProject, j: TeamJob) => void) {
+    if (closed) return;
+    const p = load(id);
+    const j = p.jobs.find(x => x.id === jobId);
+    if (!j || !active(p) || j.state === 'done' || j.state === 'blocked') return;
+    const before = JSON.stringify(j);
+    apply(p, j);
+    if (JSON.stringify(j) === before) return;
+    save(p);
+    return true;
+  }
+  async function run(p: TeamProject, job: TeamJob, person: TeamParticipant, target?: Target) {
+    const apply = (fn: (p: TeamProject, j: TeamJob) => void) => modify(p.id, job.id, fn);
+    if (!target || !online(target)) {
+      apply((_,j) => { j.note = '等待设备或会话恢复在线'; });
+      return;
+    }
+    if (target.tool !== person.tool || !trusted(target)) {
+      apply((_,j) => block(j, '会话来源发生变化，无法安全投递。', !j.sentAt));
+      return;
+    }
+    const sending = job.state === 'ready';
+    if (sending && budgetIssue(p)) return;
+    if (!sending && target.status === 'working' && Date.now() - (checked.get(job.id) ?? 0) < 15000) return;
+    if (target.status === 'needs-you') {
+      apply((_,j) => { j.note = '请先处理原会话的提问或审批'; });
+      return;
+    }
+    const exchange = async (query: string, body?: object) => {
+      const reply = await provider.exchange(person.id, query, body ? JSON.stringify(body) : undefined);
+      if (reply.status !== 200) throw new Error('No valid reply');
+      return JSON.parse(Buffer.from(reply.body, 'base64').toString('utf8'));
+    };
+    try {
+      const page: Page = await exchange(sending ? '?limit=1' : '?limit=6');
+      if (sending) {
+        if (page.mode !== 'queue' && page.mode !== 'resume') {
+          apply((_,j) => block(j, page.reason || '会话暂不支持投递。', true));
+          return;
+        }
+        // Persist the claim before POST. Even a crash at this point can only lead to receipt reconciliation.
+        if (!apply((current,j) => {
+          if (j.state !== 'ready' || budgetIssue(current)) return;
+          j.state = 'sending'; j.sentAt = Date.now(); j.note = undefined;
+        })) return;
+        const receipt = await exchange('', { requestId: job.id, mode: page.mode, text: job.text });
+        apply((current,j) => acceptReceipt(current, j, receipt));
+      } else {
+        checked.set(job.id, Date.now());
+        let receipt = page.messages?.find(m => m.id === job.id);
+        if (!receipt) receipt = (await exchange('?receipt=' + job.id)).receipt;
+        apply((current,j) => acceptReceipt(current, j, receipt, page));
+      }
+    } catch {
+      apply((_, j) => { j.note = j.sentAt ? '连接中断，恢复后仅核对回执。' : '暂时无法连接，等待重试。'; });
+    }
+  }
+  async function tick() {
+    if (busy || closed || (!db && !existsSync(file))) return;
+    busy = true;
+    try {
+      const rows = store().prepare('SELECT data FROM teams WHERE active=1 ORDER BY updated').all();
+      if (!rows.length) { checked.clear(); return; }
+      const tasks = await provider.tasks();
+      const jobs = new Set<string>();
+      const work: (() => Promise<void>)[] = [];
+      for (const row of rows) {
+        const p = JSON.parse(String(row.data)) as TeamProject;
+        const occupied = new Set<string>();
+        for (const j of p.jobs) {
+          if (j.state === 'done' || occupied.has(j.to)) continue;
+          occupied.add(j.to);
+          if (j.state === 'blocked') continue;
+          jobs.add(j.id);
+          const m = [p.leader, ...p.members].find(m => m.key === j.to)!;
+          work.push(() => run(p,j,m,tasks.find(t => t.id === m.id)));
+        }
+      }
+      for (const id of checked.keys()) if (!jobs.has(id)) checked.delete(id);
+      const next = async () => { while (!closed && work.length) await work.shift()!(); };
+      await Promise.all([next(), next(), next()]);
+    } finally { busy = false; }
+  }
+  const timer = interval ? setInterval(() => void tick().catch(() => console.warn('协作项目暂时无法刷新')), interval).unref() : undefined;
+  async function handle(request: IncomingMessage, url: URL, origin: string) {
+    const path = /^\/api\/v2\/(?:delegations\/)?teams(?:\/([a-f\d-]+))?$/.exec(url.pathname);
+    if (!path || url.search) throw new SyncError(404, '未识别的协作操作。');
+    if (request.method === 'GET' && !path[1]) {
+      const rows = !db && !existsSync(file) ? [] : store().prepare('SELECT data FROM teams ORDER BY active DESC, updated DESC LIMIT 100').all();
+      return { projects: rows.map(r => JSON.parse(String(r.data))) };
+    }
+    if (request.method !== 'POST' || request.headers.origin !== origin || request.headers['x-agent-lookout-action'] !== 'board-delegation'
+      || (request.headers['sec-fetch-site'] && request.headers['sec-fetch-site'] !== 'same-origin')
+      || !/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] ?? '')) throw new SyncError(403, '请在看板内操作。');
+    const raw = await limitedBytes(request.iterator({ destroyOnReturn: false }), 49152);
+    let body;
+    try { body = JSON.parse(raw.toString('utf8')); } catch { fail('无效的项目内容。'); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) fail('无效的项目内容。');
+    return path[1] ? update(path[1], body.revision, body) : create(body);
+  }
+  return { handle, create, update, tick, load, close() { closed = true; clearInterval(timer); db?.close(); } };
+}

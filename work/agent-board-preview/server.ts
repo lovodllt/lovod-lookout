@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile, realpath } from 'node:fs/promises';
-import { extname, resolve, sep } from 'node:path';
+import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { actionRefusalFor, refusalFor } from '../agent-lookout/src/collector/handler.ts';
@@ -24,6 +24,7 @@ import { antigravityLaunchModels, createSessionLaunches, SessionLaunchError } fr
 import { readModelSelection } from './sessionModel.ts';
 import { prepareSnapshot, sendJsonGet } from './httpJson.ts';
 import { createDelegations } from './delegations.ts';
+import { createTeamProjects } from './teamProjects.ts';
 import { createSessionMeta, readSessionPatch, sessionMetaId } from './sessionMeta.ts';
 import { requestTask, SESSION_LAUNCH_BODY_LIMIT, SESSION_LAUNCH_HEADER, sessionLaunchRoute, SyncError } from './syncProtocol.ts';
 import type { Activity, SessionModelDetails, Snapshot, SubscriptionQuota, Task, ToolId, ToolQuotas } from './types.ts';
@@ -66,7 +67,7 @@ function publishSnapshot() {
   if (!snapshot) return;
   const labeled = sessionMeta.snapshot(snapshot.tasks, 'local|');
   replySnapshot = prepareSnapshot({
-    ...snapshot, ...labeled, capabilities: { ...labeled.capabilities, delegations: true }, collectorBuild, quotas: compactQuotas(quotas), launchers,
+    ...snapshot, ...labeled, capabilities: { ...labeled.capabilities, delegations: true, teams: true }, collectorBuild, quotas: compactQuotas(quotas), launchers,
   });
 }
 
@@ -300,7 +301,7 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
     before ? undefined : codexControls(task), before ? undefined : codexQueue(task),
   ]);
   if (before && detail.status !== 200) { json(response, detail.status, detail.body); return; }
-  const data = detail.status === 200 ? detail.body as MessageEvents & Pick<Activity, 'conversation' | 'conversationClipped' | 'asyncQuestions' | 'modelUsage'> & { previousCursor?: string } : undefined;
+  const data = detail.status === 200 ? detail.body as MessageEvents & Pick<Activity, 'conversation' | 'conversationClipped' | 'asyncQuestions' | 'modelUsage'> & { previousCursor?: string; turnUsage?: { turnId: string; input: number; output: number } } : undefined;
   const result = before ? { messages: [] } : await messages.list(task, data, queue);
   const nativeModel = readModelSelection(codex?.model, codex?.effort);
   const modelDetails: SessionModelDetails | undefined = nativeModel ? { ...nativeModel, serviceTier: codex?.serviceTier, source: 'current' }
@@ -336,7 +337,7 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
   const canSteerQueued = queue && codex?.steerTurnId
     ? result.messages.filter(message => message.state === 'queued' && queue.some(item => item.id === message.queueId)).map(message => message.id)
     : undefined;
-  await sendJsonGet(request, response, { ...result, conversation, conversationClipped: data?.conversationClipped, previousCursor: data?.previousCursor, modelDetails, controls, asyncPrompts, canSteerQueued, canArchiveImages: true });
+  await sendJsonGet(request, response, { ...result, conversation, conversationClipped: data?.conversationClipped, previousCursor: data?.previousCursor, turnUsage: data?.turnUsage, modelDetails, controls, asyncPrompts, canSteerQueued, canArchiveImages: true });
 }
 
 async function readChatImage(id: string, key: ChatImageKey) {
@@ -410,6 +411,13 @@ const server = createServer(async (request, response) => {
       await apiSettings(request, response, operation);
       return;
     }
+    if (url.pathname.startsWith('/api/v2/delegations/teams')) {
+      await initial;
+      const result = await teams.handle(request, url, 'http://' + request.headers.host);
+      if (request.method === 'GET') await sendJsonGet(request, response, result);
+      else json(response, 200, result);
+      return;
+    }
     if (url.pathname.startsWith('/api/v2/delegations')) {
       await initial;
       const result = await delegations.handle(request, url, 'http://' + request.headers.host, {
@@ -471,6 +479,16 @@ const server = createServer(async (request, response) => {
     else if (!response.headersSent) json(response, 500, { error: '读取请求失败' });
     else response.end();
   }
+});
+const teams = createTeamProjects(join(dirname(process.env.BOARD_INTERVENTION_DB || fileURLToPath(new URL('../../logs/messages.sqlite', import.meta.url))), 'teams-local.sqlite'), {
+  tasks: () => (snapshot?.tasks ?? []).map(t => ({ ...t, id: 'local|' + t.id })),
+  exchange(id, query, body) {
+    const address = server.address();
+    if (!id.startsWith('local|') || !address || typeof address === 'string') throw new SyncError(404, '会话不可用。');
+    return requestTask('http://127.0.0.1:' + address.port, {
+      method: body ? 'POST' : 'GET', path: '/api/v2/tasks/' + encodeURIComponent(id.slice(6)) + '/messages' + query, body,
+    });
+  },
 });
 server.listen(Number(port), '127.0.0.1', () => {
   const address = server.address();

@@ -3,7 +3,7 @@ import { createReadStream, mkdirSync, readFileSync, renameSync, writeFileSync } 
 import { stat } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { hostname } from 'node:os';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
@@ -19,6 +19,7 @@ import {
 import { limitTimeline, parseTimelineBytes } from './timelineBudget.ts';
 import { compactQuotas } from './quotaSnapshot.ts';
 import { createDelegations } from './delegations.ts';
+import { createTeamProjects } from './teamProjects.ts';
 import { createSessionMeta, readSessionPatch, sessionMetaId } from './sessionMeta.ts';
 import { lookoutBuild } from './buildInfo.mjs';
 import type { SessionModelDetails, Snapshot, Step, ToolQuotas } from './types.ts';
@@ -183,7 +184,7 @@ function aggregate() {
 async function serveSnapshot(request: IncomingMessage, response: ServerResponse, readOnly: boolean) {
   const aggregateData = aggregate();
   const labeled = readOnly ? undefined : sessionMeta.snapshot(aggregateData.tasks);
-  const snapshot = labeled ? { ...aggregateData, ...labeled, capabilities: { ...labeled.capabilities, delegations: true } }
+  const snapshot = labeled ? { ...aggregateData, ...labeled, capabilities: { ...labeled.capabilities, delegations: true, teams: true } }
     : { ...aggregateData, readOnly: true };
   await sendSnapshot(request, response, snapshot);
 }
@@ -380,6 +381,12 @@ async function serve(request: IncomingMessage, response: ServerResponse, viewHos
       connections.get(remove[1])?.socket.close(1008, SYNC_DEVICE_REMOVED);
       json(response, 200, { devices: deviceList() }); return;
     }
+    if (url.pathname.startsWith('/api/v2/delegations/teams')) {
+      const result = await teams.handle(request, url, incoming);
+      if (request.method === 'GET') await sendJsonGet(request, response, result);
+      else json(response, 200, result);
+      return;
+    }
     if (url.pathname.startsWith('/api/v2/delegations')) {
       const result = await delegations.handle(request, url, incoming, {
         tasks: aggregate().tasks,
@@ -407,6 +414,14 @@ async function serve(request: IncomingMessage, response: ServerResponse, viewHos
   }
 }
 
+const teams = createTeamProjects(join(dirname(storage), 'teams-hub.sqlite'), {
+  tasks: () => aggregate().tasks,
+  exchange(id, query, body) {
+    const { device, native } = splitId(id);
+    const call: BoardRequest = { method: body ? 'POST' : 'GET', path: '/api/v2/tasks/' + encodeURIComponent(native) + '/messages' + query, body };
+    return device === 'local' ? requestTask(origin, call) : remoteRequest(device, call);
+  },
+});
 const server = createServer((request, response) => void serve(request, response));
 const websocket = new WebSocketServer({ noServer: true, maxPayload: SYNC_MAX_FRAME, perMessageDeflate: SYNC_DEFLATE });
 server.on('upgrade', (request, socket, head) => {

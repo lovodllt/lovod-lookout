@@ -200,6 +200,11 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
     assert.equal(before.capabilities.sessionMeta, true);
     const collab = '/api/v2/delegations';
     assert.equal(before.capabilities.delegations, true);
+    assert.equal(before.capabilities.teams, true);
+    assert.equal((await request(view, collab + '/teams')).status, 404);
+    assert.equal((await request(view, collab + '/teams', { method:'POST' })).status, 405);
+    assert.deepEqual(await (await request(hub, collab + '/teams')).json(), { projects: [] });
+    assert.equal((await request(hub, collab + '/teams', { method:'POST', body:'{}' })).status, 403);
     assert.equal((await request(view, collab)).status, 404);
     assert.equal((await request(view, collab, { method: 'POST' })).status, 405);
     const draft = { title: 'Check', instruction: 'Verify only', requestId: crypto.randomUUID(), fromTaskId: 'local|' + task.id, toTaskId: remoteId };

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -7,6 +7,9 @@ import { extname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { readSyncSnapshot, snapshotTimesHeader, SyncResponseError, syncFailureMessage } from './snapshotFetch.mjs';
+import { createTeamProjects } from '../agent-board-preview/teamProjects.ts';
+import { requestTask, SyncError } from '../agent-board-preview/syncProtocol.ts';
+import { sendJsonGet } from '../agent-board-preview/httpJson.ts';
 
 function json(response, status, body) {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -82,7 +85,7 @@ function combine(snapshot, connection, synced) {
     tools.set(tool.id, local ? { ...local, surfaces: [...new Set([...local.surfaces, ...tool.surfaces])] } : tool);
   }
   return { ...snapshot, devices, tasks, capabilities: { ...snapshot.capabilities, sessionMeta: !!shared && online,
-    delegations: !!remote?.capabilities?.delegations && online }, tools: [...tools.values()],
+    delegations: !!remote?.capabilities?.delegations && online, teams: !!remote?.capabilities?.teams && online }, tools: [...tools.values()],
     quotas: Object.keys(quotas).length ? quotas : undefined, syncStatus, syncLastSeen: synced.lastSeen,
     hubBuild: remote?.hubBuild, syncIssue: synced.issue };
 }
@@ -109,6 +112,40 @@ async function rememberPort(file, port) {
 export async function openDesktopBoard(collector, paired, request = fetch, { hub, frontend, stateDirectory, requestTimeout = 20_000 } = {}) {
   let origin;
   let state;
+  let localTeams;
+  let binding;
+
+  // A desktop-owned project keeps running with an older hub. Never hand it to another pairing.
+  function teamsFor(connection) {
+    if (!stateDirectory || hub || !connection) return;
+    const key = createHash('sha256').update(JSON.stringify([connection.origin, connection.id])).digest('hex');
+    if (binding === key) return localTeams;
+    localTeams?.close();
+    binding = key;
+    function ensureBound() {
+      const current = paired();
+      if (current?.id !== connection.id || current?.origin !== connection.origin) throw new SyncError(409, '配对已变化。');
+    }
+    localTeams = createTeamProjects(join(stateDirectory, 'teams-' + key + '.sqlite'), {
+      async tasks() {
+        ensureBound();
+        const synced = refresh(connection);
+        const result = await request(collector + '/api/v2/snapshot', { redirect: 'error', signal: AbortSignal.timeout(8000) });
+        if (!result.ok) throw new SyncError(503, '本机会话暂不可用。');
+        return combine(await result.json(), connection, synced).tasks.map(t =>
+          t.deviceId === connection.id ? { ...t, id: connection.id + '|' + t.id } : t);
+      },
+      exchange(id, query, body) {
+        ensureBound();
+        const own = id.startsWith(connection.id + '|');
+        const task = own ? id.slice(connection.id.length + 1) : id;
+        return requestTask(own ? collector : connection.origin, {
+          path: '/api/v2/tasks/' + encodeURIComponent(task) + '/messages' + query, method: body ? 'POST' : 'GET', body,
+        });
+      },
+    });
+    return localTeams;
+  }
 
   function refresh(connection) {
     if (state?.origin !== connection.origin || state?.id !== connection.id) {
@@ -172,6 +209,14 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
         return;
       }
       const connection = paired();
+      if (url.pathname === '/api/v2/teams' || url.pathname.startsWith('/api/v2/teams/')) {
+        const teams = teamsFor(connection);
+        if (!teams) { json(response, 404, { error: '本机托管不可用。' }); return; }
+        const result = await teams.handle(incoming, url, origin);
+        if (write) json(response, 200, result);
+        else await sendJsonGet(incoming, response, result);
+        return;
+      }
       if (!hub && incoming.method === 'GET' && url.pathname === '/api/v2/snapshot' && connection) {
         const synced = refresh(connection);
         deadline = requestDeadline(8000, client.signal);
@@ -179,7 +224,9 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
           redirect: 'error', signal: deadline.signal,
         });
         if (!result.ok) throw new Error('Local collector is unavailable');
-        json(response, 200, combine(await result.json(), connection, synced));
+        const data = combine(await result.json(), connection, synced);
+        if (teamsFor(connection)) data.capabilities.localTeams = true;
+        json(response, 200, data);
         return;
       }
       const taskId = /^\/api\/v2\/tasks\/([^/]+)\//.exec(url.pathname)?.[1];
@@ -224,7 +271,8 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
       response.writeHead(result.status);
       if (result.body) await pipeline(Readable.fromWeb(result.body), response);
       else response.end();
-    } catch {
+    } catch (error) {
+      if (!response.headersSent && error instanceof SyncError) { json(response, error.status, { error: error.message }); return; }
       const timedOut = deadline?.expired();
       if (timedOut) console.warn('[desktop-board] ' + (response.headersSent ? '接收上游响应时超时' : '等待上游响应时超时'));
       if (response.destroyed || response.writableEnded) return;
@@ -249,5 +297,6 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
   const { port } = server.address();
   origin = 'http://127.0.0.1:' + port;
   if (file && port !== preferred) await rememberPort(file, port);
-  return { origin, close: () => { server.closeAllConnections(); server.close(); } };
+  teamsFor(paired());
+  return { origin, close: () => { localTeams?.close(); server.closeAllConnections(); server.close(); } };
 }

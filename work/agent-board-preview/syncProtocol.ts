@@ -28,7 +28,8 @@ export type BoardRequest = { path: string; method: 'GET' | 'POST'; body?: string
 export type BoardReply = { status: number; type: string; body: string };
 
 export class SyncError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  readonly status: number;
+  constructor(status: number, message: string) { super(message); this.status = status; }
 }
 
 export function syncHeartbeat() {

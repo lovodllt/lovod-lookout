@@ -29,8 +29,12 @@ await build({
   legalComments: 'inline',
   logLevel: 'warning',
 });
+await build({
+  entryPoints: [join(desktop, 'desktopBoard.mjs')], outfile: join(destination, 'desktopBoard.mjs'),
+  platform: 'node', format: 'esm', target: 'node24', bundle: true, packages: 'external',
+});
 await Promise.all([
-  ...['package.json', 'main.mjs', 'desktopBoard.mjs', 'snapshotFetch.mjs', 'dictation.mjs', 'dictation-preload.cjs', 'windows-dictation.cs', 'windows-dictation.ps1',
+  ...['package.json', 'main.mjs', 'snapshotFetch.mjs', 'dictation.mjs', 'dictation-preload.cjs', 'windows-dictation.cs', 'windows-dictation.ps1',
     'linuxDictation.mjs', 'failureAcknowledgements.mjs', 'sessionDrafts.mjs', 'desktopNotices.mjs', 'sessionNotices.mjs',
     'sync-preload.cjs', 'sync.html', 'sync.css', 'sync.js'].map(name => cp(join(desktop, name), join(destination, name))),
   cp(join(web, 'public/board-192.png'), join(destination, 'board-192.png')),

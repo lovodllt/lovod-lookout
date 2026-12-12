@@ -178,14 +178,18 @@ parentPort?.on('message', async ({ kind, config, serial, id, limit, maxBytes, be
       }
       const page = conversationPage(parsed.conversation ?? [], limit, before, parsed.conversationClipped);
       if (!page) { send(409, { error: '对话记录已变化，请重新打开会话窗口。' }); return; }
+      const end = parsed.steps.find(isTurnEnd);
+      const turnUsage = !before && parsed.outcome && end?.turnId && parsed.tokens?.input !== undefined && parsed.tokens.output !== undefined
+        ? { turnId: end.turnId, input: parsed.tokens.input, output: parsed.tokens.output } : undefined;
       send(200, {
+        turnUsage,
         conversation: page.conversation.map(entry => ({ ...entry, images: entry.images?.map(image => image ? 'present' : null) })),
         previousCursor: page.previousCursor,
         conversationClipped: parsed.conversationClipped === true && !page.previousCursor,
         asyncQuestions: before ? undefined : parsed.asyncQuestions,
         modelUsage: before ? undefined : parsed.modelUsage,
         ...messageEvents(parsed),
-      } satisfies MessageEvents & Pick<Activity, 'conversation' | 'conversationClipped' | 'asyncQuestions' | 'modelUsage'> & { previousCursor?: string });
+      } satisfies MessageEvents & Pick<Activity, 'conversation' | 'conversationClipped' | 'asyncQuestions' | 'modelUsage'> & { previousCursor?: string; turnUsage?: typeof turnUsage });
       return;
     }
     if (kind === 'questions') {

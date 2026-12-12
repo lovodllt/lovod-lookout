@@ -81,7 +81,8 @@ function combine(snapshot, connection, synced) {
     const local = tools.get(tool.id);
     tools.set(tool.id, local ? { ...local, surfaces: [...new Set([...local.surfaces, ...tool.surfaces])] } : tool);
   }
-  return { ...snapshot, devices, tasks, capabilities: { ...snapshot.capabilities, sessionMeta: !!shared && online }, tools: [...tools.values()],
+  return { ...snapshot, devices, tasks, capabilities: { ...snapshot.capabilities, sessionMeta: !!shared && online,
+    delegations: !!remote?.capabilities?.delegations && online }, tools: [...tools.values()],
     quotas: Object.keys(quotas).length ? quotas : undefined, syncStatus, syncLastSeen: synced.lastSeen,
     hubBuild: remote?.hubBuild, syncIssue: synced.issue };
 }
@@ -185,7 +186,8 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
       const launchTarget = /^\/api\/v2\/session-launch\/([^/]+)\/(codex|gemini|claude|dsh)$/.exec(url.pathname);
       const localLaunch = !hub && launchTarget && launchTarget[1] === (connection?.id ?? 'local');
       const pairedMeta = meta && !hub && connection && taskId && !decodeURIComponent(taskId).includes('|');
-      const remote = pairedMeta || url.pathname.startsWith('/api/sync/') || (taskId && decodeURIComponent(taskId).includes('|')) || (launchTarget && !localLaunch);
+      const collaboration = url.pathname === '/api/v2/delegations' || url.pathname.startsWith('/api/v2/delegations/');
+      const remote = (collaboration && !!connection) || pairedMeta || url.pathname.startsWith('/api/sync/') || (taskId && decodeURIComponent(taskId).includes('|')) || (launchTarget && !localLaunch);
       const destination = hub ?? (remote ? connection?.origin : collector);
       failure = remote ? '同步主机暂时不可用。' : '本机看板暂时不可用。';
       if (!destination) { json(response, 503, { error: failure }); return; }
@@ -198,7 +200,7 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
         }
       }
       const snapshot = incoming.method === 'GET' && url.pathname === '/api/v2/snapshot';
-      const conditional = snapshot || (incoming.method === 'GET' && /^\/api\/v2\/tasks\/[^/]+\/(timeline|messages)$/.test(url.pathname));
+      const conditional = snapshot || (collaboration && incoming.method === 'GET') || (incoming.method === 'GET' && /^\/api\/v2\/tasks\/[^/]+\/(timeline|messages)$/.test(url.pathname));
       if (conditional && typeof incoming.headers['if-none-match'] === 'string') headers['If-None-Match'] = incoming.headers['if-none-match'];
       deadline = requestDeadline(requestTimeout, client.signal);
       const forwardedPath = pairedMeta ? '/api/v2/tasks/' + encodeURIComponent(connection.id + '|' + decodeURIComponent(taskId)) + '/meta'

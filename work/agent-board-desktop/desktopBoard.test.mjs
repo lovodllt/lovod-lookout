@@ -332,3 +332,18 @@ test('invalid or unwritable desktop preferences never override a successful loop
   assert.equal(await (await fetch(board.origin)).text(), 'ok');
   assert.equal(warnings.mock.callCount(), 1);
 });
+
+test('paired desktop sends delegation reads and actions to its hub only', async t => {
+  const paired = { id: 'pc', origin: 'https://hub.example' };
+  const board = await openDesktopBoard('http://127.0.0.1:4780', () => paired, async (url, options) =>
+    Response.json({ url, origin: options.headers.Origin, action: options.headers['x-agent-lookout-action'],
+      etag: options.headers['If-None-Match'] }));
+  t.after(board.close);
+  const path = '/api/v2/delegations';
+  const latest = await fetch(board.origin + path, { headers: { 'If-None-Match': '"fixture"' } });
+  assert.deepEqual(await latest.json(), { url: paired.origin + path, etag: '"fixture"' });
+  assert.equal((await fetch(board.origin + path, { method: 'POST', headers: { Origin: 'https://other.example' } })).status, 403);
+  const result = await fetch(board.origin + path, { method: 'POST',
+    headers: { Origin: board.origin, 'X-Agent-Lookout-Action': 'board-delegation' }, body: '{}' });
+  assert.deepEqual(await result.json(), { url: paired.origin + path, origin: paired.origin, action: 'board-delegation' });
+});

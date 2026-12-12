@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { Radar, X } from "lucide-react";
+import { ArrowRight, Eye, Radar, X } from "lucide-react";
 import { boardFetch, parseSyncAddress } from "../boardTransport";
 import { readSyncSnapshot, SyncResponseError, syncFailureMessage } from "../../../agent-board-desktop/snapshotFetch.mjs";
 import type { Snapshot } from "../types";
@@ -52,7 +52,10 @@ export function AndroidConnection({ current, onConnect, onClose }: {
         onChange={event => setValue(event.target.value)} disabled={busy} />
       <p>先连接 Tailscale，再粘贴电脑端「设备管理」里的手机访问地址。</p>
       {error && <p role="alert" className="c-failed">{error}</p>}
-      <div className="sync-pair-actions"><button className="sync-primary" disabled={busy}>{busy ? "正在连接…" : "连接"}</button></div>
+      <div className="sync-pair-actions">
+        {!current && <button type="button" className="sync-secondary" disabled={busy} onClick={() => location.replace("/?demo=preview")}><Eye size={16} />体验演示</button>}
+        <button className="sync-primary" disabled={busy}>{busy ? "正在连接…" : "连接"}<ArrowRight size={16} /></button>
+      </div>
     </form>
   </dialog>;
 }

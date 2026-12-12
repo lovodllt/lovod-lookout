@@ -3,7 +3,11 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import { ANDROID, savedSyncAddress, saveSyncAddress } from "./boardTransport";
 import { AndroidConnection } from "./components/AndroidConnection";
+import { DEMO } from "./api";
+import { handleAndroidBack } from "./androidBack";
 import "./styles.css";
+
+if (ANDROID) window.addEventListener("lookout-back", handleAndroidBack);
 
 function AndroidApp() {
   const [origin, setOrigin] = useState(savedSyncAddress);
@@ -18,6 +22,7 @@ function AndroidApp() {
     }
     setEditing(false);
   }
+  if (DEMO) return <App onConnectionSettings={() => location.replace("/")} />;
   return <>
     {origin && <App key={origin} onConnectionSettings={() => setEditing(true)} />}
     {(!origin || editing) && <AndroidConnection current={origin} onConnect={connect}

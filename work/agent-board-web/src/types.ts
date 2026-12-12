@@ -74,8 +74,25 @@ export type Task = {
   tokens?: { input?: number; output?: number; contextPct?: number };
   depth: "full" | "partial" | "session-only";
   updatedAt: number;
+  /** 看板内审批：后端能识别到具体权限请求时填写（可选，缺省时前端从 waiting 推断）。 */
+  approval?: PendingApproval;
   /** 会话管理元数据（置顶/别名/归档/标签），后端支持后随快照下发。 */
   meta?: SessionMeta;
+};
+
+export type ApprovalDecision = "approve" | "reject";
+export type PendingApproval = {
+  id: string;
+  kind: "command" | "file" | "tool" | "network" | "other";
+  summary: string;
+  command?: string;
+  cwd?: string;
+  paths?: string[];
+  risk?: "low" | "medium" | "high";
+  requestedAt: number;
+  /** 后端确认能把决定回写到原客户端时为 true。 */
+  canDecide?: boolean;
+  environment?: string;
 };
 
 export type SessionMeta = {
@@ -86,7 +103,41 @@ export type SessionMeta = {
   updatedAt?: number;
 };
 
+export type DelegationStatus = "pending" | "accepted" | "working" | "delivered" | "verified" | "rejected" | "cancelled";
+export type DelegationEvent = { at: number; status: DelegationStatus; note?: string; by?: "user" | "agent" | "system" };
+export type Delegation = {
+  id: string;
+  title: string;
+  instruction: string;
+  acceptanceCriteria?: string;
+  /** 发起方：某个 AI 会话；缺省表示由你本人派发。 */
+  fromTaskId?: string;
+  fromTool?: ToolId;
+  fromTitle?: string;
+  revision: number;
+  message?: string;
+  toDevice?: string;
+  receiptId?: string;
+  delivery?: SessionMessage["state"];
+  toTaskId?: string;
+  toTool: ToolId;
+  toTitle?: string;
+  status: DelegationStatus;
+  createdAt: number;
+  updatedAt: number;
+  /** 执行方交付的结果摘要。 */
+  deliverable?: string;
+  deliveredAt?: number;
+  reviewNote?: string;
+  events?: DelegationEvent[];
+  /** 仅本机保存、尚未同步到后端。 */
+  local?: boolean;
+
+};
+
+/** 后端声明已实现的扩展能力；缺省时前端走本地/只读降级。 */
 export type BoardCapabilities = {
+  delegations?: boolean;
   sessionMeta?: boolean;
 };
 
@@ -161,6 +212,7 @@ export type CodexSessionControls = {
   modelOnSend: boolean;
   waitingOnQuestion: boolean;
   prompts: CodexPrompt[];
+  approvals?: PendingApproval[];
 };
 export type SessionMessages = {
   mode?: MessageMode; canDraft?: boolean; reason?: string; messages: SessionMessage[]; conversation?: ConversationEntry[];

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Archive, ArrowLeft, Link2, LogOut, Plus, Settings2, ChevronRight, Pin, RefreshCw, X, Monitor, Moon, Search, Sun, WifiOff, Sparkles, Radar } from "lucide-react";
 import { DEMO, useSnapshot, useTimeline } from "./api";
+import { DelegateModal } from "./components/DelegateModal";
+import { useDelegations } from "./store";
 import { Workspace, WorkspaceNav, useWorkspace } from "./components/Workspace";
 import { hasFailure, pageFromURL, type Page } from "./logic/workspace";
 import { useAppearance } from "./useAppearance";
@@ -89,6 +91,11 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const [waitingForLaunch, setWaitingForLaunch] = useState<string>();
   const [openedLaunch, setOpenedLaunch] = useState<string>();
   const [page, setPage] = useState(() => pageFromURL(new URLSearchParams(location.search)));
+  const [delegate, setDelegate] = useState<{ from?: Task }>();
+  const [showApprovals, setShowApprovals] = useState(false);
+  const [reviewOnly, setReviewOnly] = useState(false);
+  const [newCard, setNewCard] = useState(0);
+  const [linkedHistory, setLinkedHistory] = useState<string>();
   const [project, setProject] = useState<string>();
   const sessions = page === "sessions";
   const [device, setDevice] = useState("all");
@@ -188,6 +195,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const readOnly = data?.readOnly === true;
   const syncStatus = data?.syncStatus;
   const syncAge = data?.syncLastSeen ? ` · 最后同步 ${ago(data.syncLastSeen, now)}` : "";
+  const collab = useDelegations(!readOnly && !snap.error && (DEMO || !!data?.capabilities?.delegations), page === "collaboration" || page === "home");
   const canSeeDevices = !DEMO && !readOnly && (devices || onConnectionSettings);
   const syncIssue = data?.syncIssue || snap.error;
   const actualDevice = devices?.some(item => item.id === device) ? device : "all";
@@ -201,8 +209,8 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const allDeviceTasks = useMemo(() => byDevice.filter(task => !!task.meta?.archived === (shelf === "archived")), [byDevice, shelf]);
   const minute = Math.floor(now / 60_000);
   const deviceTasks = useMemo(() => allDeviceTasks.filter(task => shelf === "pinned" ? task.meta?.pinned
-    : shelf === "archived" || task.meta?.pinned || sessionIsVisible(task, minute * 60_000, preferences.historyDays)),
-    [allDeviceTasks, shelf, minute, preferences.historyDays]);
+    : shelf === "archived" || task.meta?.pinned || task.id === linkedHistory || sessionIsVisible(task, minute * 60_000, preferences.historyDays)),
+    [allDeviceTasks, shelf, minute, preferences.historyDays, linkedHistory]);
   const workspaceTasks = useMemo(() => meta.tasks.filter(t => !t.meta?.archived &&
     (t.meta?.pinned || sessionIsVisible(t, minute * 60_000, preferences.historyDays))), [meta.tasks, minute, preferences.historyDays]);
   const workspace = useWorkspace(workspaceTasks, data, now, !!snap.error);
@@ -229,7 +237,9 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   }
   function goTo(next: Page, task?: Task, push = true) {
     if (push && next !== page && !ANDROID) history.pushState(null, "", location.href);
+    if (next === "collaboration") { setReviewOnly(false); setShowApprovals(false); }
     setPage(next);
+    setLinkedHistory(task?.id);
     setTool("all");
     setDevice("all");
     setShelf(task?.meta?.archived ? "archived" : "current");
@@ -448,7 +458,11 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   }), [data, deviceTasks, unreadFailures]);
 
   const nav = <WorkspaceNav page={page} onPage={goTo} alerts={workspace.incidents.length} issue={workspace.issue} />;
-  const desk = <Workspace page={page} onPage={goTo} tasks={workspaceTasks} onNew={canLaunch ? () => setChooseTool(true) : undefined} data={data} now={now} days={preferences.historyDays}
+  const desk = <Workspace newCard={newCard} reviewOnly={reviewOnly} collab={collab} allTasks={meta.tasks} showApprovals={showApprovals} onApprovals={show => {
+    setShowApprovals(show);
+    if (page === "home") setReviewOnly(!show);
+  }}
+    onCreate={() => setDelegate({})} page={page} onPage={goTo} tasks={workspaceTasks} onNew={canLaunch ? () => setChooseTool(true) : undefined} data={data} now={now} days={preferences.historyDays}
     diagnostics={snap.diagnostics} refreshing={refreshing} error={snap.error} at={snap.at} refresh={refresh} manage={canSeeDevices ? () => setDevicesOpen(true) : undefined}
     state={workspace} project={project} setProject={name => { if (page === "home") workspace.setProjectSearch(""); setProject(name); }} open={openTask} markRead={task => { markFailureViewed(task); setFeedback({ message: "已标为已读" }); }} unread={unreadFailures}
     editTags={canEdit ? task => organize(task, "tags") : undefined} />;
@@ -555,7 +569,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
           </section>
           <section className="detail-pane">
             {selected && <button type="button" className="mobile-back" title="返回会话列表" aria-label="返回会话列表" onClick={() => { setMobileDetail(false); setSelectedId(null); }}><ArrowLeft size={18} /></button>}
-            {selected ? <TaskDetail key={selected.id} task={selected} timeline={timeline} now={now} messageLimit={preferences.userMessageLimit}
+            {selected ? <TaskDetail onDelegate={collab.enabled ? () => setDelegate({ from: selected }) : undefined} key={selected.id} task={selected} timeline={timeline} now={now} messageLimit={preferences.userMessageLimit}
               voiceInput={voiceInput} onTag={tag => searchTasks("#" + tag)} onAction={canEdit ? organize : undefined}
               openChat={openedLaunch === selected.id}
               parentTask={parentTask} relatedTasks={selectedBranch?.children.map(branch => branch.task) ?? []} onSelectRelated={selectTask}
@@ -585,6 +599,13 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
       }} />}
       {devicesOpen && canSeeDevices && <SyncDevices devices={devices ?? []} now={now} hubBuild={data?.hubBuild} syncIssue={syncIssue}
         onClose={() => setDevicesOpen(false)} />}
+      {delegate && <DelegateModal tasks={meta.tasks} from={delegate.from} onClose={() => setDelegate(undefined)} create={async (input, from, target) => {
+        await collab.create(input, from, target);
+        workspace.positions.current.collaboration = 0;
+        setNewCard(value => value + 1);
+        goTo("collaboration");
+        setFeedback({ message: "协作单已保存，尚未发送" });
+      }} />}
       {chooseTool && <Modal title="新建会话" icon={<Plus size={17} />} onClose={() => setChooseTool(false)}>
         <div className="launch-options">
           {canLaunch ? launchers.map(id => <button type="button" key={id} onClick={() => { setChooseTool(false); setLaunchTool(id); }}>

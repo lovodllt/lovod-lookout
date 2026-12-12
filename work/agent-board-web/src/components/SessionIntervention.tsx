@@ -11,6 +11,7 @@ import { StatusPill, ToolMark } from "./ui";
 import { ChatText } from "./ChatText";
 import { ChatWindow, ModelControls } from "./ChatWindow";
 import { receiptLabel } from "../logic/workspace";
+import { LiveApproval } from "./ApprovalCard";
 import { SessionQuestion } from "./SessionQuestion";
 import { attachmentAccept, draftMessage, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_DRAFT_LENGTH, readDraftAttachment, type DraftAttachment } from "./chatDraft";
 
@@ -732,6 +733,8 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
                 {history.loading ? "正在读取最近对话…" : history.error || !history.data?.conversation ? "暂时无法读取对话。" : "日志中暂无可显示的对话。"}
               </p>
             )}
+            {history.data?.controls?.approvals?.map(approval => <LiveApproval key={approval.id} task={task}
+              approval={approval} now={Date.now()} enabled={connected && !readOnly && !history.error} />)}
             <ol className="chat-log" ref={log}>
               {presentationRows(visible).map(row => {
                 if ("notes" in row) return <AssistantProcess key={`process:${row.notes[0].id}`} {...row} onArchiveImage={onArchiveImage} />;

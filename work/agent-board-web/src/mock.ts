@@ -1,4 +1,4 @@
-import type { Snapshot, Step, Task, TaskStatus, Timeline, Tool, ToolId } from "./types";
+import type { Delegation, Snapshot, Step, Task, TaskStatus, Timeline, Tool, ToolId } from "./types";
 
 // 演示数据：仅 URL 带 ?demo 时使用。严格遵循接口约定。
 const T0 = Date.now();
@@ -31,6 +31,11 @@ const tasks: Task[] = [
     ],
     tokens: { input: 182300, output: 9100, contextPct: 41 },
     depth: "full", updatedAt: ago(95),
+    approval: {
+      id: "claude:demo-approve:perm-3", kind: "command", summary: "删除旧配置目录并移动 train.yaml",
+      command: "rm -rf outputs/legacy_configs && git mv configs/train.yaml conf/train.yaml",
+      cwd: "~/projects/perception-demo", risk: "high", requestedAt: ago(95), canDecide: true,
+    },
   },
   {
     id: "codex:demo-align",
@@ -151,6 +156,37 @@ export function demoSnapshot(): Snapshot {
       claude: { weekly: { remainingPct: 81 }, fiveHour: { remainingPct: 92 }, updatedAt: Date.now() },
     },
   };
+}
+
+export function demoDelegations(): Delegation[] {
+  return [
+    {
+      id: "demo-del-1", title: "为外参修复补充回归用例", local: true, revision: 1,
+      instruction: "在 tests/test_align.py 中补充列主序/行主序两种外参输入的用例，确保边缘偏移 < 1px。",
+      acceptanceCriteria: "新增用例全部通过；不修改 align.py 以外的生产代码。",
+      fromTaskId: "win|gemini:demo-survey", fromTool: "gemini", fromTitle: "调研多 Agent 看板开源项目",
+      toTaskId: "linux|codex:demo-align", toTool: "codex", toTitle: "修复深度数据对齐",
+      status: "working", createdAt: ago(900), updatedAt: ago(420),
+      events: [{ at: ago(900), status: "pending", by: "user" }, { at: ago(860), status: "accepted", by: "agent" }, { at: ago(420), status: "working", by: "system" }],
+    },
+    {
+      id: "demo-del-2", title: "给 labelme 导出脚本写使用文档", local: true, revision: 1,
+      instruction: "根据 export.py 的新参数 --glob，在 README 里补一节批量导出说明，附两个示例。",
+      acceptanceCriteria: "README 有独立小节；示例可直接复制运行。",
+      toTaskId: "linux|codex:demo-idle", toTool: "codex", toTitle: "给 labelme 导出脚本加批量模式",
+      status: "delivered", createdAt: ago(5400), updatedAt: ago(3000), deliveredAt: ago(3000),
+      deliverable: "README 新增「批量导出」小节，包含 --glob 与 --out-dir 两个示例；同时补了 4 个测试，全部通过。",
+      events: [{ at: ago(5400), status: "pending", by: "user" }, { at: ago(3600), status: "working", by: "system" }, { at: ago(3000), status: "delivered", by: "system" }],
+    },
+    {
+      id: "demo-del-3", title: "确认 OpenCV 4.8 的安装路径", local: true,
+      instruction: "查一下本机 OpenCV 4.8 的 cmake 配置位置，给出 OpenCV_DIR。",
+      fromTaskId: "linux|codex:demo-fail", fromTool: "codex", fromTitle: "打包视觉工具发布版",
+      toTool: "claude", toTaskId: "linux|claude:demo-approve", revision: 1, status: "verified", createdAt: ago(7200), updatedAt: ago(6000),
+      deliverable: "OpenCV_DIR=/usr/lib/x86_64-linux-gnu/cmake/opencv4", reviewNote: "路径正确。",
+      events: [{ at: ago(7200), status: "pending", by: "user" }, { at: ago(6400), status: "delivered", by: "agent" }, { at: ago(6000), status: "verified", by: "user" }],
+    },
+  ];
 }
 
 const alignSteps: Step[] = [

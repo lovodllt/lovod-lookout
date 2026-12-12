@@ -1,5 +1,5 @@
 import {
-  Archive, ArchiveRestore, ArrowLeft, Bot, PencilLine, Pin, PinOff, Tags, ChevronRight, Coins, FileDiff, FolderOpen, GitFork, Info, Globe, Puzzle, ShieldAlert, Sparkles, Target, Terminal, Activity,
+  Workflow, Archive, ArchiveRestore, ArrowLeft, Bot, PencilLine, Pin, PinOff, Tags, ChevronRight, Coins, FileDiff, FolderOpen, GitFork, Info, Globe, Puzzle, ShieldAlert, Sparkles, Target, Terminal, Activity,
 } from "lucide-react";
 import type { Task, Timeline } from "../types";
 import { ago, basename, compactNumber, DEPTH_LABEL, dirname, duration, TOOL_META } from "../format";
@@ -145,8 +145,8 @@ function FilesCard({ files, total }: { files: Task["files"]; total: number }) {
   );
 }
 
-export function TaskDetail({ task, timeline, now, connected, readOnly, messageLimit, voiceInput, parentTask, relatedTasks, onSelectRelated, openChat, onTag, onAction }: {
-  onTag: (tag: string) => void; onAction?: (task: Task, action: SessionAction) => void;
+export function TaskDetail({ onDelegate, task, timeline, now, connected, readOnly, messageLimit, voiceInput, parentTask, relatedTasks, onSelectRelated, openChat, onTag, onAction }: {
+  onDelegate?: () => void; onTag: (tag: string) => void; onAction?: (task: Task, action: SessionAction) => void;
   task: Task; timeline: Live<Timeline>; now: number; connected: boolean; readOnly: boolean; messageLimit: UserMessageLimit;
   voiceInput?: DictationStatus;
   parentTask?: Task; relatedTasks: Task[]; onSelectRelated: (id: string) => void; openChat?: boolean;
@@ -172,13 +172,16 @@ export function TaskDetail({ task, timeline, now, connected, readOnly, messageLi
         <div className="dh-main">
           <div className="dh-title">
             <h2 title={task.title}>{title}</h2>
-            {onAction && <div className="detail-actions">
+            {(onDelegate || onAction) && <div className="detail-actions">
+              {onDelegate && <button className="icon-btn" title="从此会话派单" aria-label="从此会话派单" onClick={onDelegate}><Workflow size={16} /></button>}
+              {onAction && <>
               <button className="icon-btn" title={task.meta?.pinned ? "取消置顶" : "置顶会话"}
                 aria-pressed={!!task.meta?.pinned} onClick={() => onAction(task, "pin")}>{task.meta?.pinned ? <PinOff size={15} /> : <Pin size={15} />}</button>
               <button className="icon-btn" title="重命名" onClick={() => onAction(task, "rename")}><PencilLine size={15} /></button>
               <button className="icon-btn" title="编辑标签" onClick={() => onAction(task, "tags")}><Tags size={15} /></button>
               <button className="icon-btn" title={task.meta?.archived ? "移出归档" : "归档会话"}
                 aria-pressed={!!task.meta?.archived} onClick={() => onAction(task, "archive")}>{task.meta?.archived ? <ArchiveRestore size={15} /> : <Archive size={15} />}</button>
+            </>}
             </div>}
           </div>
           <div className="dh-meta">

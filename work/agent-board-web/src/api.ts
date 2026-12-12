@@ -4,7 +4,7 @@ import { detailReader, pollDelay } from "./logic/poll";
 import { demoSnapshot, demoTimeline } from "./mock";
 import { ANDROID, boardFetch } from "./boardTransport";
 import { readSyncSnapshot, SyncResponseError, type SyncSnapshotCache } from "../../agent-board-desktop/snapshotFetch.mjs";
-import type { CodexQuestionAnswer, ConversationEntry, MessageAction, SessionLaunchOptions, SessionLaunchReceipt, SessionMessage, SessionMessages, SessionMeta, Snapshot, SyncDevice, Timeline, ToolId } from "./types";
+import type { ApprovalDecision, CodexQuestionAnswer, ConversationEntry, Delegation, MessageAction, SessionLaunchOptions, SessionLaunchReceipt, SessionMessage, SessionMessages, SessionMeta, Snapshot, SyncDevice, Timeline, ToolId } from "./types";
 
 const params = new URLSearchParams(location.search);
 export const DEMO = ANDROID ? params.get("demo") === "preview" : params.has("demo");
@@ -305,6 +305,26 @@ const taskUrl = (id: string) => `/api/v2/tasks/${encodeURIComponent(id)}`;
 
 export const patchSessionMeta = (taskId: string, patch: Partial<SessionMeta>) =>
   sendJson<{ meta: SessionMeta }>(taskUrl(taskId) + "/meta", "PATCH", "board-session-meta", patch);
+
+export const decideApproval = (taskId: string, approvalId: string, decision: ApprovalDecision) =>
+  postSessionAction<{ state: "resolved" | "unconfirmed" }>(taskId, { type: "approval", approvalId, decision });
+
+export type DelegationDraft = Pick<Delegation, "title" | "instruction" | "acceptanceCriteria" | "fromTaskId"> & {
+  requestId: string; toTaskId: string;
+};
+export type DelegationAction = "dispatch" | "check" | "deliver" | "verify" | "reject" | "cancel";
+
+const collaborationPath = "/api/v2/delegations";
+export function useDelegationList(enabled: boolean) {
+  const read = useMemo(() => detailReader<{ items: Delegation[] }>(boardFetch), []);
+  return usePoll(enabled ? collaborationPath : null, signal =>
+    read(collaborationPath, withTimeout(12_000, signal)), 8000);
+}
+export const createDelegation = (draft: DelegationDraft) =>
+  sendJson<Delegation>(collaborationPath, "POST", "board-delegation", draft);
+export const updateDelegation = (item: Delegation, action: DelegationAction, note?: string) =>
+  sendJson<Delegation>(collaborationPath + "/" + encodeURIComponent(item.id) + "/" + action, "POST", "board-delegation",
+    { revision: item.revision, note, deliverable: action === "deliver" ? note : undefined }, 30_000);
 
 export const createDevicePairing = () => postSync<{ code: string; expiresAt: number; url: string }>("/api/sync/pair");
 export const removeSyncDevice = (id: string) => postSync<{ devices: SyncDevice[] }>(`/api/sync/devices/${encodeURIComponent(id)}/remove`);

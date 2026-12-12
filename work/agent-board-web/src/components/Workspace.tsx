@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  Activity, AlertCircle, ArrowUp, Check, CheckCheck, ChevronRight, CircleHelp, Clock3,
+  Workflow, Activity, AlertCircle, ArrowUp, Check, CheckCheck, ChevronRight, CircleHelp, Clock3,
   Eye, EyeOff, Folder, FolderOpen, LayoutDashboard, List, MessageSquareText, Plus, Radio, RefreshCw, RotateCcw, ShieldAlert, Tags, TriangleAlert, WifiOff,
 } from "lucide-react";
 import { DEMO } from "../api";
@@ -10,12 +10,14 @@ import {
   taskAlerts, titleOf, type AlertRules, type Diagnostics, type Page,
 } from "../logic/workspace";
 import type { Snapshot, Task } from "../types";
+import { DelegationView } from "./DelegationView";
+import type { Collaboration } from "../store";
 import { DeviceSummary, NetworkHealth } from "./NetworkHealth";
 import { ToolMark } from "./ui";
 import "../workspace.css";
 
 const sections = [
-  ["home", "工作台", LayoutDashboard], ["sessions", "会话", List], ["projects", "项目", FolderOpen],
+  ["home", "工作台", LayoutDashboard], ["sessions", "会话", List], ["projects", "项目", FolderOpen], ["collaboration", "协作", Workflow],
   ["alerts", "异常监控", Activity], ["network", "网络诊断", Radio],
 ] as const;
 
@@ -69,6 +71,7 @@ export function useWorkspace(tasks: Task[], data: Snapshot | undefined, now: num
 }
 
 type Props = {
+  newCard: number; reviewOnly: boolean; collab: Collaboration; allTasks: Task[]; showApprovals: boolean; onApprovals: (flag: boolean) => void; onCreate: () => void;
   page: Page; onPage: (value: Page) => void; data?: Snapshot; now: number; tasks: Task[];
   state: ReturnType<typeof useWorkspace>; diagnostics: Diagnostics; error?: string; at?: number; refresh: () => void;
   unread: Set<string>; open: (task: Task, chat?: boolean) => void; markRead: (task: Task) => void;
@@ -172,6 +175,9 @@ function Home(props: Props) {
   const running = live.filter(t => t.status === "working");
   const attention = state.incidents.filter(i => !i.failed || unread.has(i.task.id));
   const count = waiting.length + attention.length;
+  const reviewCount = props.collab.items.filter(i => i.status === "delivered").length;
+  const approvalCount = waiting.filter(t => t.waiting?.reason === "permission").length;
+  function collaboration(approvals: boolean) { onPage("collaboration"); props.onApprovals(approvals); }
   const completed = tasks.filter(t => completionTime(t) > 0 && now - completionTime(t) <= props.days * 86400000).sort((a, b) => completionTime(b) - completionTime(a));
   const [showAll, setShowAll] = useState(false);
   const pending = completed.filter(t => state.reviewed[t.id] !== completionTime(t));
@@ -180,12 +186,17 @@ function Home(props: Props) {
     <header className="desk-head">
       <div><h1>工作台</h1><p>{error ? "正在显示上次同步的记录" : `${running.length} 个会话正在工作，${count ? count + " 个需要关注" : "暂时没有待处理事项"}`}</p></div>
       <div className="desk-head-actions">
+        {props.collab.enabled && <button className="desk-icon" title="新建协作单" aria-label="新建协作单" onClick={props.onCreate}><Workflow size={17} /></button>}
         <button type="button" className="desk-icon" aria-label="刷新工作台" title="刷新工作台" disabled={props.refreshing} onClick={props.refresh}>
           <RefreshCw size={16} className={props.refreshing ? "spinning" : ""} />
         </button>
         {props.onNew && <button type="button" className="desk-icon accent" title="新建会话" aria-label="新建会话" onClick={props.onNew}><Plus size={19} /></button>}
       </div>
     </header>
+    {(approvalCount > 0 || reviewCount > 0) && <div className="collab-shortcuts">
+      {approvalCount > 0 && <button onClick={() => collaboration(true)}><ShieldAlert size={15} />待审批 {approvalCount}<ChevronRight size={14} /></button>}
+      {reviewCount > 0 && <button onClick={() => collaboration(false)}><Workflow size={15} />协作待验收 {reviewCount}<ChevronRight size={14} /></button>}
+    </div>}
     {state.issue && <button type="button" className="desk-notice" onClick={() => onPage("network")}><WifiOff size={15} />
       连接或上报异常，查看网络诊断<ChevronRight size={14} /></button>}
     <div className="desk-columns">
@@ -249,11 +260,16 @@ export function Workspace(props: Props) {
     setShowTop(node.scrollTop > node.clientHeight);
     return () => { positions.current[page] = node.scrollTop; };
   }, [page, positions]);
+  useLayoutEffect(() => {
+    if (page === "collaboration" && scroller.current) scroller.current.scrollTop = 0;
+  }, [props.newCard]);
   return <section ref={scroller} className="desk-page" key={props.page}
     onScroll={e => setShowTop(e.currentTarget.scrollTop > e.currentTarget.clientHeight)}>
     <div className="desk-content">
       {props.state.storageError && <p role="alert">设置只能在当前页面暂存，刷新后可能丢失。</p>}
       {props.page === "home" && <Home {...props} />}
+      {props.page === "collaboration" && <DelegationView key={props.newCard} initialFilter={props.reviewOnly ? "review" : "all"} collab={props.collab} tasks={props.allTasks} now={props.now} open={props.open}
+        onCreate={props.onCreate} showApprovals={props.showApprovals} onApprovals={props.onApprovals} readOnly={!!props.data?.readOnly} />}
       {props.page === "projects" && <ProjectList {...props} />}
       {props.page === "alerts" && <Alerts {...props} />}
       {props.page === "network" && <NetworkHealth {...props} />}

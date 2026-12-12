@@ -1,10 +1,10 @@
 import type { SessionMessage, Snapshot, SyncDevice, Task } from "../types";
 
-export type Page = "home" | "sessions" | "projects" | "alerts" | "network";
+export type Page = "home" | "collaboration" | "sessions" | "projects" | "alerts" | "network";
 export function pageFromURL(params: URLSearchParams): Page {
   if (params.has("task")) return "sessions";
   const view = params.get("view");
-  return view === "projects" || view === "alerts" || view === "network" || view === "sessions" ? view : "home";
+  return view === "collaboration" || view === "projects" || view === "alerts" || view === "network" || view === "sessions" ? view : "home";
 }
 
 export function deviceState(device: SyncDevice) {

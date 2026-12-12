@@ -85,8 +85,9 @@ function explain(text: string, fallback: string) {
   return fallback;
 }
 
-export function startAntigravityMessage(id: string | undefined, cwd: string, text: string, executable = 'agy', model?: string) {
-  const child = spawn(executable, [...(id ? ['--conversation', id] : []), ...(model ? ['--model', model] : []),
+export function startAntigravityMessage(id: string | undefined, cwd: string, text: string, executable: string | [string, ...string[]] = 'agy', model?: string) {
+  const [command, ...args] = typeof executable === 'string' ? [executable] : executable;
+  const child = spawn(command, [...args, ...(id ? ['--conversation', id] : []), ...(model ? ['--model', model] : []),
     '--input-format', 'stream-json', '--output-format', 'stream-json'], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'],
   });

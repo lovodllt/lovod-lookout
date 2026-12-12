@@ -22,7 +22,7 @@ type Watch = {
 type ControlTask = Pick<Task, 'id' | 'tool' | 'surface' | 'status'>;
 
 const knownThread = /^codex:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
-const toThread = (task: ControlTask) => task.tool === 'codex' && ['CLI', '桌面端'].includes(task.surface) ? knownThread.exec(task.id)?.[1] : undefined;
+export const codexThreadId = (task: Pick<ControlTask, 'id' | 'tool' | 'surface'>) => task.tool === 'codex' && ['CLI', '桌面端', 'IDE 扩展', 'Codex 客户端'].includes(task.surface) ? knownThread.exec(task.id)?.[1] : undefined;
 const canResume = (task: ControlTask) => task.status === 'finished' || task.status === 'failed';
 
 export class CodexControlError extends Error {
@@ -53,14 +53,14 @@ export function queuedMessageDigest(item: NativeQueuedMessage) {
 }
 
 export async function codexQueue(task: ControlTask) {
-  const id = toThread(task);
+  const id = codexThreadId(task);
   if (!id) return;
   try { return await readQueue(await acquire(id).connection, id); }
   catch { return; }
 }
 
 export async function cancelCodexQueue(task: ControlTask, queueId: string, connect = connectCodex) {
-  const threadId = toThread(task);
+  const threadId = codexThreadId(task);
   if (!threadId || !queueUuid.test(queueId)) throw new CodexControlError('无法核对这条消息在 Codex 队列中的位置。');
   let connection: CodexConnection | undefined;
   try {
@@ -110,7 +110,7 @@ async function startQueuedHead(connection: CodexConnection, threadId: string, th
 }
 
 export async function startCodexQueue(task: ControlTask, owned: ReadonlySet<string>, connect = connectCodex) {
-  const id = toThread(task);
+  const id = codexThreadId(task);
   if (!id) return;
   let connection: CodexConnection | undefined;
   try {
@@ -143,7 +143,7 @@ async function deliverDirect(connection: CodexConnection, threadId: string, expe
 
 export async function promoteCodexQueue(task: ControlTask, queueId: string, expectedTurnId: string, questionId: string | undefined,
   preserve: (item: NativeQueuedMessage) => void, connect = connectCodex) {
-  const threadId = toThread(task);
+  const threadId = codexThreadId(task);
   if (!threadId || !queueUuid.test(queueId)) throw new CodexControlError('无法核对这条消息在 Codex 队列中的位置。');
   let connection: CodexConnection | undefined;
   let item: NativeQueuedMessage | undefined;
@@ -333,7 +333,7 @@ function subscribeThread(connection: CodexConnection, id: string, watch: Watch) 
 }
 
 export async function codexControls(task: ControlTask) {
-  const id = toThread(task);
+  const id = codexThreadId(task);
   if (!id) return;
   const watch = acquire(id);
   try {
@@ -381,7 +381,7 @@ export async function codexControls(task: ControlTask) {
 }
 
 export async function switchCodexModel(task: ControlTask, model: unknown, effort?: unknown) {
-  const id = toThread(task);
+  const id = codexThreadId(task);
   if (!id || typeof model !== 'string' || !model || (effort !== undefined && (typeof effort !== 'string' || !effort))) {
     throw new CodexControlError('请选择有效的 Codex 模型和思考强度。', 400);
   }
@@ -412,7 +412,7 @@ export async function switchCodexModel(task: ControlTask, model: unknown, effort
 }
 
 export async function switchCodexServiceTier(task: ControlTask, value: unknown) {
-  const id = toThread(task);
+  const id = codexThreadId(task);
   const tier = typeof value === 'string' ? readServiceTier(value) : undefined;
   if (!id || !tier) throw new CodexControlError('请选择有效的 Codex 速度。', 400);
   try {
@@ -442,7 +442,7 @@ export async function switchCodexServiceTier(task: ControlTask, value: unknown) 
 }
 
 export async function decideCommand(task: ControlTask, input: { approvalId?: unknown; decision?: unknown }) {
-  const thread = toThread(task);
+  const thread = codexThreadId(task);
   const watch = thread && watches.get(thread);
   if (!thread || !watch) throw new CodexControlError('未连接原会话，请在原客户端核对。');
   const connection = await watch.connection;
@@ -455,7 +455,7 @@ export async function decideCommand(task: ControlTask, input: { approvalId?: unk
 }
 
 export async function answerCodexQuestion(task: ControlTask, body: { questionId?: unknown; answers?: unknown }) {
-  const thread = toThread(task);
+  const thread = codexThreadId(task);
   const watch = thread && watches.get(thread);
   const prompt = watch && [...watch.pending.values()].find(item => item.id === body.questionId);
   if (!watch || !prompt || prompt.submitted) throw new CodexControlError('这个问题已处理或会话连接已中断。');

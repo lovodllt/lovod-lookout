@@ -91,7 +91,8 @@ function asTask(session: BoardSession, parsed?: Activity): Task {
     && /^\d{4}-\d{2}-\d{2}[/\\][^/\\]+(?:[/\\]|$)/.test(relative(generatedWorkspaces, session.cwd));
   return {
     id: session.id, sessionId: logs.sessionId(session), attachedTo: session.attachedTo, tool: provider[session.source], title,
-    surface: sourceSurface[session.source] ?? surface[session.surface] ?? '来源未区分',
+    surface: session.source === 'codex' && session.surface === 'vscode' && !session.codexIde
+      ? 'Codex 客户端' : sourceSurface[session.source] ?? surface[session.surface] ?? '来源未区分',
     project: projectless ? undefined : session.project || undefined, cwd: session.cwd || undefined, updatedAt: sessionUpdatedAt(session), status,
     statusSince, statusBasis, waiting, goal: parsed?.goal, plan: parsed?.plan, current, lastMessage: parsed?.lastMessage, turn: details?.turn,
     turnOutcome: details?.outcome, questionKey: status !== 'finished' && status !== 'failed' ? pendingQuestion?.id : undefined,
@@ -171,6 +172,10 @@ parentPort?.on('message', async ({ kind, config, serial, id, limit, maxBytes, be
     }
     if (kind === 'conversation') {
       const parsed = await logs.read(session, before ? null : limit + 1);
+      // Opening an older conversation can provide end-of-turn evidence outside the periodic detail window.
+      if (!before && session.status === 'unknown' && resolveTaskStatus(session, parsed).status !== 'unknown') {
+        rememberRound(session, parsed);
+      }
       const page = conversationPage(parsed.conversation ?? [], limit, before, parsed.conversationClipped);
       if (!page) { send(409, { error: '对话记录已变化，请重新打开会话窗口。' }); return; }
       send(200, {

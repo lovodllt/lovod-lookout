@@ -1,7 +1,7 @@
 import type { Session } from '../agent-lookout/src/core/sessions/session.ts';
 import type { AsyncPrompt } from './asyncQuestions.ts';
 
-export type BoardSession = Session & { attachedTo?: string };
+export type BoardSession = Session & { attachedTo?: string; codexIde?: boolean };
 export type ToolId = 'codex' | 'claude' | 'gemini' | 'dsh';
 export type SessionModel = { id: string; name: string; efforts?: string[]; defaultEffort?: string; serviceTiers?: { id: string; name: string }[] };
 export type SessionModelDetails = { model?: string; effort?: string; serviceTier?: string; source: 'current' | 'recent' };

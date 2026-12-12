@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Check, FolderOpen, ShieldAlert, X } from "lucide-react";
 import { decideApproval, DEMO, useSessionMessages } from "../api";
 import { ago, TOOL_META } from "../format";
-import { approvalOf } from "../logic/delegation";
+import { approvalOf, localCodex } from "../logic/delegation";
 import { fresh, titleOf } from "../logic/workspace";
 import type { ApprovalState } from "../store";
 import type { ApprovalDecision, PendingApproval, Task } from "../types";
@@ -58,7 +58,7 @@ export function LiveApproval({ task, approval, now, enabled }: {
 }
 
 export function ApprovalRequest({ task, now, enabled }: { task: Task; now: number; enabled: boolean }) {
-  const observe = enabled && !DEMO && fresh(task) && task.tool === "codex" && ["桌面端", "CLI"].includes(task.surface);
+  const observe = enabled && !DEMO && fresh(task) && localCodex(task);
   const history = useSessionMessages(observe ? task.id : null, 1, false);
   const live = history.data?.controls?.approvals;
   const fallback = approvalOf(task);

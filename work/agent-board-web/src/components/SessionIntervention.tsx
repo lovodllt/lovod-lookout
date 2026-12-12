@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import { ArrowDown, ArrowUp, ArrowUpRight, ChevronRight, Ellipsis, FileText, ImageIcon, MessageSquareText, Mic, Plus, Square, Workflow, X } from "lucide-react";
-import { outgoingHandoffs } from "../logic/delegation";
+import { capabilityReason, localCodex, outgoingHandoffs } from "../logic/delegation";
 import { HandoffLink, SessionHandoffs, type HandoffContext } from "./SessionHandoffs";
 import { archiveSessionImage, cancelQueuedMessage, checkSessionReceipt, MessageRequestError, readEarlierMessages, selectSessionModel, selectSessionServiceTier, sendSessionMessage, steerQueuedMessage, useSessionMessages } from "../api";
 import { ANDROID, loadBoardImage } from "../boardTransport";
@@ -211,7 +211,7 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
   const [verifiedMissing, setVerifiedMissing] = useState("");
   const sending = useRef(false);
   const antigravityCli = task.tool === "gemini" && task.surface === "Antigravity CLI";
-  const canDraft = !readOnly && (antigravityCli || (task.tool === "codex" && ["CLI", "桌面端"].includes(task.surface)));
+  const canDraft = !readOnly && (antigravityCli || localCodex(task));
   const canConnect = connected && canDraft;
   const pageLimit = messageLimit === "all" ? CONVERSATION_PAGE_USERS : Math.min(CONVERSATION_PAGE_USERS, messageLimit);
   const history = useSessionMessages(open ? task.id : null, pageLimit, task.status === "working" || task.status === "needs-you");
@@ -320,7 +320,7 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
     ?? (textTooLong ? "指令和文本附件合计最多 8000 个字符。" : undefined)
     ?? (imagesUnavailable ? "当前无法发送图片，请移除附件或重连 Codex 服务。" : undefined)
     ?? (filesUnavailable ? "当前会话无法接收文档，请重连或移除对应附件。" : undefined)
-    ?? (!mode && !steerTurnId && canDraft ? history.data?.reason : undefined);
+    ?? (!mode && !steerTurnId && canDraft ? capabilityReason(task, history.data?.reason) : undefined);
   const composerPlaceholder = mode || steerTurnId ? "给当前会话发消息…" : canDraft ? "先写草稿…" : history.data?.reason ?? "正在读取会话…";
   const localDictation = voiceInput?.provider === "local";
   const canSend = canConnect && !history.error && !(localDictation && (recordingVoice || startingDictation))

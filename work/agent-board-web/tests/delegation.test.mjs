@@ -38,6 +38,11 @@ test("session lookup matches all terms across devices, labels and conversation e
 test("the picker distinguishes queued, manual and unavailable sessions", () => {
   const t = { tool: "codex", surface: "桌面端", status: "idle" };
   assert.equal(targetState(t), "可直发");
+  const ide = { ...t, surface: "IDE 扩展" };
+  assert.equal(targetState(ide), "可直发");
+  assert.equal(targetState(ide, false, { reason: "当前会话仅支持查看。" }), "仅手动");
+  assert.equal(targetState({ ...t, surface: "Codex 客户端" }), "可直发");
+  assert.equal(targetState({ ...t, surface: "云端" }), "仅手动");
   assert.equal(targetState({ ...t, status: "working" }), "需排队");
   assert.equal(targetState({ ...t, status: "unknown" }), "仅手动");
   assert.equal(targetState({ ...t, deviceOnline: false }), "离线");

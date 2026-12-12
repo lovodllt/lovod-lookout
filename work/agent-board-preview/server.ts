@@ -7,7 +7,7 @@ import { actionRefusalFor, refusalFor } from '../agent-lookout/src/collector/han
 import { createApiSettings, SettingsError } from './apiSettings.ts';
 import { lookoutBuild } from './buildInfo.mjs';
 import { asyncAnswerId, encodeAsyncAnswer, type AsyncPrompt } from './asyncQuestions.ts';
-import { decideCommand, answerCodexQuestion, codexControls, codexQueue, CodexControlError, switchCodexModel, switchCodexServiceTier } from './codexControls.ts';
+import { codexThreadId, decideCommand, answerCodexQuestion, codexControls, codexQueue, CodexControlError, switchCodexModel, switchCodexServiceTier } from './codexControls.ts';
 import { localCodexAvailable } from './codexRpc.ts';
 import { decodeImage, IMAGE_DATA_URL_LIMIT, markdownImagePaths } from './conversationImages.ts';
 import { chatImageArchive, chatImageKey, type ChatImageKey } from './chatImageArchive.ts';
@@ -212,7 +212,7 @@ async function collectedDetail(kind: 'timeline' | 'conversation' | 'chat-image' 
 const answeredStates = new Set(['steered', 'processing', 'completed', 'interrupted']);
 
 async function answerAsyncQuestion(task: Task, questionId: string, answers: unknown) {
-  if (task.tool !== 'codex' || !['CLI', '桌面端'].includes(task.surface)) throw new SessionMessageError('当前会话仅支持查看。', 409);
+  if (!codexThreadId(task)) throw new SessionMessageError('当前会话仅支持查看。', 409);
   const requestId = asyncAnswerId(task.id, questionId);
   const previous = messages.receipt(task, requestId);
   if (previous && answeredStates.has(previous.state)) return { confirmed: true };
@@ -309,7 +309,7 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
     ? await antigravityLaunchModels().then(models => ({
       models, canChangeModel: models.length > 0, modelOnSend: true, waitingOnQuestion: false, prompts: [],
     })) : undefined);
-  const asyncPrompts = !before && data && task.tool === 'codex' && ['CLI', '桌面端'].includes(task.surface) ? (data.asyncQuestions ?? []).flatMap(prompt => {
+  const asyncPrompts = !before && data && codexThreadId(task) ? (data.asyncQuestions ?? []).flatMap(prompt => {
     if (!prompt.turnId) return [];
     const receipt = messages.receipt(task, asyncAnswerId(task.id, prompt.id));
     const state = receipt?.state;

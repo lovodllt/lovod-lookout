@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, ChevronDown, FolderOpen, History, Pin, Plus, Search, X } from "lucide-react";
 import { DEMO, readEarlierMessages, readSessionPreview } from "../api";
 import { ago, clock, dayLabel, STATUS_LABEL, TOOL_META } from "../format";
-import { qualifiedId, sessionCode, sessionMatch, sessionSearch, targetState } from "../logic/delegation";
+import { capabilityReason, qualifiedId, sessionCode, sessionMatch, sessionSearch, targetState } from "../logic/delegation";
 import { fresh, lastActivity, projectOf, titleOf } from "../logic/workspace";
 import type { ConversationEntry, Delegation, Task } from "../types";
 import { ToolMark } from "./ui";
@@ -40,7 +40,7 @@ export function useSessionLibrary() {
       const rows = (page.conversation ?? []).filter(message => message.text?.trim() && message.phase !== "commentary");
       const cursor = page.previousCursor === before ? undefined : page.previousCursor;
       publish({ rows: before && current ? [...rows, ...current.rows] : rows, cursor,
-        reason: DEMO ? undefined : before ? current?.reason : page.mode ? undefined : page.reason });
+        reason: DEMO ? undefined : before ? current?.reason : page.mode ? undefined : page.reason || "当前会话仅支持查看。" });
     } catch {
       if (!controller.signal.aborted) publish({ rows: [], ...current, error: true });
     } finally {
@@ -99,7 +99,7 @@ export function ConversationPreview({ task, library, words = [], chosen, toggle 
       </div>
       <MessageExcerpt text={m.text} words={words} />
     </div>)}
-    {page?.reason && <p className="api-note">{page.reason}</p>}
+    {page?.reason && <p className="api-note">{capabilityReason(task, page.reason)}</p>}
     {!page || page.busy ? <span className="api-note" role="status">正在读取对话…</span> : page.error ?
       <button type="button" className="pick-link" onClick={() => void load(task.id, page.cursor ? "older" : "retry")}>读取失败，点击重试</button> : <>
         {!messages.length && <span className="api-note">暂无可预览的对话文本</span>}
@@ -147,7 +147,7 @@ export function SessionPicker({ tasks, source, choosingSource, exclude, selected
   const pool = eligible.filter(t => (!device || (t.deviceId ?? "local") === device)
     && (!project || projectOf(t) === project) && (!tool || tool === t.tool))
     .map(t => {
-      const state = targetState(t, DEMO);
+      const state = targetState(t, DEMO, library.pages.get(t.id));
       return { t, state, canSend: state === "可直发" || state === "需排队",
         sameProject: same && same !== "未分组" && same === projectOf(t), used: times.get(qualifiedId(t)) ?? 0 };
     }).filter(r => !direct || r.canSend)

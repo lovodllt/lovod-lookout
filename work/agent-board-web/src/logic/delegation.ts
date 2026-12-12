@@ -61,11 +61,11 @@ export function sessionMatch(words: string[], labels: string[], snippets: (strin
   return missing.length ? undefined : hit ?? fallback;
 }
 
-export function targetState(task: Task, demo = false) {
+export function targetState(task: Task, demo = false, preview?: { reason?: string; error?: boolean }) {
   if (task.deviceReconnecting) return "重连中";
   if (task.deviceOnline === false) return "离线";
   if (task.deviceDataStale) return "数据滞后";
-  if (!demo && (!canMessage(task) || task.status === "unknown")) return "仅手动";
+  if (!demo && (preview?.reason || preview?.error || !canMessage(task) || task.status === "unknown")) return "仅手动";
   return task.status === "working" || task.status === "needs-you" ? "需排队" : "可直发";
 }
 
@@ -91,10 +91,19 @@ export function appendHandoffResult(draft: string, item: Delegation) {
   return draft ? draft + "\n\n" + block : block;
 }
 
+export function localCodex(task: Pick<Task, "tool" | "surface">) {
+  return task.tool === "codex" && ["CLI", "桌面端", "IDE 扩展", "Codex 客户端"].includes(task.surface);
+}
+
+export function capabilityReason(task: Task, reason?: string) {
+  return task.tool === "codex" && task.surface === "IDE 扩展" && reason === "当前会话仅支持查看。"
+    ? "会话所在电脑的采集器仅开放了查看权限，请更新该电脑的 LOVOD-Lookout。" : reason;
+}
+
 /** 与会话窗口同一规则：这些客户端支持从看板直接发送指令。 */
 export function canMessage(task: Pick<Task, "tool" | "surface" | "deviceOnline">) {
   if (task.deviceOnline === false) return false;
-  return (task.tool === "gemini" && task.surface === "Antigravity CLI") || (task.tool === "codex" && ["CLI", "桌面端"].includes(task.surface));
+  return (task.tool === "gemini" && task.surface === "Antigravity CLI") || localCodex(task);
 }
 
 /** 尽量从任务里还原一条待审批请求：优先使用后端提供的 approval 字段。 */

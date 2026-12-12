@@ -5,8 +5,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { zstdCompressSync } from 'node:zlib';
-import { createLogReader } from './logs.ts';
+import { codexSurface, createLogReader } from './logs.ts';
 import { DAY_MS, HISTORY_AVAILABLE_MS, visibleSession } from './sessionVisibility.ts';
+
+test('Codex distinguishes clients sharing the vscode source by known originators', () => {
+  assert.equal(codexSurface({ source: 'vscode', originator: 'codex_cli_rs' }), 'terminal');
+  assert.equal(codexSurface({ source: 'vscode', originator: 'codex_work_desktop' }), 'desktop');
+  assert.equal(codexSurface({ source: 'vscode', originator: 'Codex Desktop' }), 'desktop');
+  assert.equal(codexSurface({ source: 'vscode', originator: 'codex_vscode' }), 'vscode');
+  assert.equal(codexSurface({ source: 'cli' }), 'terminal');
+});
 
 test('Codex history uses recorded activity times even when old rollouts are touched', async () => {
   const home = await mkdtemp(join(tmpdir(), 'lookout-codex-history-'));

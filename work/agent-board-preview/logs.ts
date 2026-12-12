@@ -23,7 +23,7 @@ import { createCodexAttachmentReader } from './codexAttachments.ts';
 import { readConversationLog, scanLogLines } from './conversationHistory.ts';
 import { HISTORY_AVAILABLE_MS } from './sessionVisibility.ts';
 import { display, stripContext, time } from './traceFields.ts';
-import { newStats, type Activity } from './types.ts';
+import { newStats, type Activity, type BoardSession } from './types.ts';
 
 export const TAIL_BYTES = 2 * 1024 * 1024;
 const CONVERSATION_TAIL_BYTES = 24 * 1024 * 1024;
@@ -67,13 +67,19 @@ type Cached = { key: string; result: Promise<Activity> };
 type Extra = { source: SourceId; id: string; path: string; updatedAt: number };
 const parsers = { codex: parseCodex, 'claude-code': parseClaude, 'gemini-cli': parseGeminiCli, 'antigravity-cli': parseAntigravity, 'antigravity-app': parseAntigravity, 'deepseek-harness': parseDsh } as const;
 
+// Several Codex clients share the vscode source. Prefer a known launcher when available.
+export function codexSurface(meta: RolloutMeta): Session['surface'] {
+  if (meta.originator === 'codex_work_desktop') return 'desktop';
+  if (meta.source === 'vscode' && meta.originator === 'codex_cli_rs') return 'terminal';
+  return mapCodexSurface(meta.source, meta.originator);
+}
+
 export function createLogReader(env: NodeJS.ProcessEnv) {
   const files = new Map<string, string>();
   const rolloutWrites = new Map<string, number>();
-  const desktopOrigins = new Map<string, Promise<boolean>>();
   const geminiByPath = new Map<string, { ino: number; id: string }>();
   const cache = new Map<string, Cached>();
-  const headers = new Map<string, Promise<Session | undefined>>();
+  const headers = new Map<string, Promise<BoardSession | undefined>>();
   const home = homedir();
   const appHome = appHomeFor(env, home);
   const appBrain = join(appHome, 'brain');
@@ -295,7 +301,7 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
     } finally { await file.close(); }
   }
 
-  async function archived(entry: Extra): Promise<Session | undefined> {
+  async function archived(entry: Extra): Promise<BoardSession | undefined> {
     const key = `${entry.path}:${entry.updatedAt}`;
     const known = headers.get(key);
     if (known) return known;
@@ -304,6 +310,7 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
       let startedAt: number | null = null;
       let title: string | undefined;
       let surface: Session['surface'] = 'unknown';
+      let codexIde: boolean | undefined;
       let activityAt = entry.updatedAt;
       if (entry.source === 'codex') {
         const record = await readArchivedCodex(entry.path).catch(() => undefined);
@@ -313,7 +320,8 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
         activityAt = at;
         cwd = display(meta.cwd, 900) ?? null;
         startedAt = parseCodexTime(meta.timestamp);
-        surface = meta.originator === 'codex_work_desktop' ? 'desktop' : mapCodexSurface(meta.source, meta.originator);
+        surface = codexSurface(meta);
+        codexIde = meta.originator === 'codex_vscode';
         title = (await codexIndex.names()).get(entry.id.slice('codex:'.length));
       } else try {
         const file = await nodeIo.openRegular(entry.path);
@@ -337,28 +345,11 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
       } catch {}
       const project = cwd ? basename(cwd) : null;
       const fallback: Partial<Record<SourceId, string>> = { codex: 'GPT 历史会话', 'gemini-cli': 'Gemini CLI 历史会话', 'claude-code': 'Claude Code 历史会话', 'deepseek-harness': 'DSH 历史会话' };
-      return { source: entry.source, id: entry.id, name: title ?? project ?? fallback[entry.source] ?? 'Antigravity 历史会话', status: 'unknown', surface, startedAt, lastWriteAt: activityAt, statusSince: null, cwd, project, links: {}, stale: true } satisfies Session;
+      return { source: entry.source, id: entry.id, name: title ?? project ?? fallback[entry.source] ?? 'Antigravity 历史会话', status: 'unknown', surface, codexIde, startedAt, lastWriteAt: activityAt, statusSince: null, cwd, project, links: {}, stale: true } satisfies BoardSession;
     })();
     headers.set(key, result);
     while (headers.size > 130) headers.delete(headers.keys().next().value!);
     return result;
-  }
-
-  function isCodexDesktop(path: string) {
-    let desktop = desktopOrigins.get(path);
-    if (!desktop) {
-      desktop = (async () => {
-        const file = await nodeIo.openRegular(path);
-        try {
-          const bytes = await file.read(0, Math.min(file.info.size, 24 * 1024));
-          const header = JSON.parse(Buffer.from(bytes).toString('utf8').split('\n', 1)[0]);
-          return header.type === 'session_meta' && header.payload?.originator === 'codex_work_desktop';
-        } finally { await file.close(); }
-      })().catch(() => { desktopOrigins.delete(path); return false; });
-      desktopOrigins.set(path, desktop);
-      while (desktopOrigins.size > 150) desktopOrigins.delete(desktopOrigins.keys().next().value!);
-    }
-    return desktop;
   }
 
   async function supplement(discovered: Session[]) {
@@ -390,16 +381,15 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
       if (!path) return session;
       codexPaths.add(path);
       // Windows can keep an open rollout's modification time stale while appending new events.
-      const [record, desktop] = await Promise.all([
-        readArchivedCodex(path).catch(() => undefined),
-        session.surface === 'vscode' ? isCodexDesktop(path) : false,
-      ]);
+      const record = await readArchivedCodex(path).catch(() => undefined);
       const lastWriteAt = record?.at != null && record.at > (session.lastWriteAt ?? 0) ? record.at : session.lastWriteAt;
-      return { ...session, lastWriteAt, surface: desktop ? 'desktop' as const : session.surface };
+      const surface = session.surface === 'vscode' && record?.meta ? codexSurface(record.meta) : session.surface;
+      return { ...session, lastWriteAt, surface: surface === 'unknown' ? session.surface : surface,
+        codexIde: record?.meta?.originator === 'codex_vscode' };
     }));
     const history = await Promise.all(selected.map(archived));
     codexHistory.keepOnly(codexPaths);
-    return [...normalized, ...history.filter((entry): entry is Session => !!entry && (entry.lastWriteAt ?? 0) >= recent)];
+    return [...normalized, ...history.filter((entry): entry is BoardSession => !!entry && (entry.lastWriteAt ?? 0) >= recent)];
   }
 
   function sessionId(session: Session) {

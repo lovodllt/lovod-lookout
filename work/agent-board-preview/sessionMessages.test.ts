@@ -62,6 +62,33 @@ test('intervention queues an active thread once and updates only from matching t
   }
 });
 
+test('an IDE-labelled Codex thread can resume and queue only with a valid local ID', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'lookout-ide-'));
+  const thread = randomUUID();
+  const task = { id: 'codex:' + thread, tool: 'codex', surface: 'IDE 扩展', status: 'idle' } as const;
+  const calls: string[] = [];
+  const messages = createSessionMessages(join(dir, 'messages.sqlite'), async (id, _, mode) => {
+    assert.equal(id, thread);
+    calls.push(mode);
+    return { state: 'queued' };
+  }, async () => true);
+  try {
+    for (const status of ['idle', 'working'] as const) {
+      const target = { ...task, status };
+      const mode = status === 'idle' ? 'resume' : 'queue';
+      assert.equal((await messages.list(target)).mode, mode);
+      await messages.submit(target, { requestId: randomUUID(), mode, text: status });
+    }
+    for (const target of [{ ...task, id: 'local|' + task.id }, { ...task, surface: '云端' }]) {
+      await assert.rejects(messages.submit(target, { requestId: randomUUID(), mode: 'resume', text: 'blocked' }), { status: 409 });
+    }
+    assert.deepEqual(calls, ['resume', 'queue']);
+  } finally {
+    messages.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('queued preview keeps attachment names and text together on an existing database', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'board-message-preview-'));
   const path = join(dir, 'messages.sqlite');

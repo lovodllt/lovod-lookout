@@ -8,7 +8,7 @@ import { antigravityAvailable, antigravityConversation, antigravityWorkspace, st
 import { asyncReplyText, readAsyncReplies } from './asyncQuestions.ts';
 import { MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES } from './attachmentPolicy.ts';
 import { splitChatAttachments } from './chatAttachments.ts';
-import { cancelCodexQueue, promoteCodexQueue, queuedMessageDigest, sendNativeCodexMessage, startCodexQueue, type NativeQueuedMessage } from './codexControls.ts';
+import { codexThreadId, cancelCodexQueue, promoteCodexQueue, queuedMessageDigest, sendNativeCodexMessage, startCodexQueue, type NativeQueuedMessage } from './codexControls.ts';
 import { localCodexAvailable, usesLocalCodexHome } from './codexRpc.ts';
 import { decodeImage, imageDataUrl, MAX_IMAGES, MAX_IMAGE_BYTES } from './conversationImages.ts';
 import { fileIntent, readSessionFile, withSessionFiles, type SessionFile } from './sessionFiles.ts';
@@ -18,7 +18,6 @@ import type { MessageEvidence, Task } from './types.ts';
 
 const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const requestIdPattern = new RegExp('^' + uuid + '$', 'i');
-const taskIdPattern = new RegExp('^codex:(' + uuid + ')$');
 const ackPattern = new RegExp(`^Queued message (${uuid}) for thread (${uuid})\\.$`, 'im');
 const run = promisify(execFile);
 const maxMessageLength = 8000;
@@ -224,7 +223,7 @@ export function createSessionMessages(
     if (task.tool === 'gemini' && task.surface === 'Antigravity 桌面端') {
       return { reason: '可在看板查看对话。发送消息请在原 Antigravity 桌面会话中操作。' } as const;
     }
-    if (!taskIdPattern.test(task.id) || task.tool !== 'codex' || !['CLI', '桌面端'].includes(task.surface)) {
+    if (!codexThreadId(task)) {
       return { reason: '当前会话仅支持查看。' } as const;
     }
     if (!cli || cli.expires < Date.now()) cli = { expires: Date.now() + 30_000, check: canQueue() };
@@ -240,7 +239,7 @@ export function createSessionMessages(
   }
 
   async function dispatchCodexReady(tasks: MessageTarget[]) {
-    const ready = tasks.filter(task => task.tool === 'codex' && task.status !== 'working' && task.status !== 'needs-you');
+    const ready = tasks.filter(task => codexThreadId(task) && task.status !== 'working' && task.status !== 'needs-you');
     if (!ready.length) return;
     const db = database();
     const pending = db.prepare("SELECT queue_id FROM messages WHERE task_id = ? AND state = 'queued' AND queue_id IS NOT NULL");
@@ -360,7 +359,7 @@ export function createSessionMessages(
   }
 
   async function promote(task: MessageTarget, id: unknown, expectedTurnId: unknown, questionId?: string) {
-    if (task.tool !== 'codex' || !taskIdPattern.test(task.id) || !['CLI', '桌面端'].includes(task.surface)) {
+    if (!codexThreadId(task)) {
       throw new SessionMessageError('当前会话不支持引导队列消息。', 409);
     }
     if (typeof id !== 'string' || !requestIdPattern.test(id)
@@ -395,7 +394,7 @@ export function createSessionMessages(
 
   async function cancelQueued(task: MessageTarget, id: unknown) {
     const agyId = antigravityConversation(task);
-    if (!agyId && (task.tool !== 'codex' || !taskIdPattern.test(task.id) || !['CLI', '桌面端'].includes(task.surface))) {
+    if (!agyId && !codexThreadId(task)) {
       throw new SessionMessageError('当前会话不支持取消排队。', 409);
     }
     if (typeof id !== 'string' || !requestIdPattern.test(id)) throw new SessionMessageError('请指定排队消息。', 400);
@@ -456,7 +455,7 @@ export function createSessionMessages(
   async function list(task: MessageTarget, evidence?: MessageEvents, nativeQueue?: NativeQueuedMessage[]) {
     const cap = await capability(task);
     const agyId = antigravityConversation(task);
-    if (!agyId && (task.tool !== 'codex' || !taskIdPattern.test(task.id))) return { ...cap, messages: [] };
+    if (!agyId && !codexThreadId(task)) return { ...cap, messages: [] };
     if (!agyId && nativeQueue?.length) linkQueuedReceipts(task.id, nativeQueue);
     let recent = rows(task.id, receiptLimit);
     const canAttachImages = Boolean(!agyId && cap.mode && await localCodexAvailable());
@@ -512,7 +511,7 @@ export function createSessionMessages(
   async function submit(task: MessageTarget, raw: unknown, directAnswer = false) {
     const body = readMessage(raw, directAnswer);
     const agyId = antigravityConversation(task);
-    const thread = task.tool === 'codex' ? taskIdPattern.exec(task.id)?.[1] : undefined;
+    const thread = codexThreadId(task);
     if (!thread && !agyId) throw new SessionMessageError('当前会话仅支持查看。', 409);
     if (agyId && (body.mode === 'steer' || body.mode === 'answer' || body.images.length)) {
       throw new SessionMessageError('Antigravity CLI 可继续会话或排队发送，当前无法引导正在运行的回合。', 400);

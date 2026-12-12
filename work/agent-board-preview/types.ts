@@ -47,7 +47,7 @@ export type Task = Pick<Activity, 'goal' | 'plan' | 'current' | 'lastMessage' | 
   meta?: SessionMeta;
 };
 export type Snapshot = {
-  capabilities?: { sessionMeta?: boolean };
+  capabilities?: { sessionMeta?: boolean; delegations?: boolean };
   collectorBuild?: string;
   connectorBuild?: string;
   generatedAt: number; summarizer: {

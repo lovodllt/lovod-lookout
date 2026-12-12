@@ -18,6 +18,7 @@ import {
 } from './syncProtocol.ts';
 import { limitTimeline, parseTimelineBytes } from './timelineBudget.ts';
 import { compactQuotas } from './quotaSnapshot.ts';
+import { createDelegations } from './delegations.ts';
 import { createSessionMeta, readSessionPatch, sessionMetaId } from './sessionMeta.ts';
 import { lookoutBuild } from './buildInfo.mjs';
 import type { SessionModelDetails, Snapshot, Step, ToolQuotas } from './types.ts';
@@ -46,6 +47,7 @@ const privateAddresses = [
 const hostName = process.env.BOARD_SYNC_NAME?.trim() || hostname();
 const storage = process.env.BOARD_SYNC_STATE || fileURLToPath(new URL('../../logs/sync-devices.json', import.meta.url));
 const sessionMeta = createSessionMeta(storage);
+const delegations = createDelegations(storage);
 const bundle = process.env.BOARD_SYNC_BUNDLE;
 const pairTTL = 10 * 60_000;
 const devicePattern = /^[\da-f-]{36}$/;
@@ -180,8 +182,9 @@ function aggregate() {
 
 async function serveSnapshot(request: IncomingMessage, response: ServerResponse, readOnly: boolean) {
   const aggregateData = aggregate();
-  const snapshot = readOnly ? { ...aggregateData, readOnly: true }
-    : { ...aggregateData, ...sessionMeta.snapshot(aggregateData.tasks) };
+  const labeled = readOnly ? undefined : sessionMeta.snapshot(aggregateData.tasks);
+  const snapshot = labeled ? { ...aggregateData, ...labeled, capabilities: { ...labeled.capabilities, delegations: true } }
+    : { ...aggregateData, readOnly: true };
   await sendSnapshot(request, response, snapshot);
 }
 
@@ -376,6 +379,15 @@ async function serve(request: IncomingMessage, response: ServerResponse, viewHos
       observed.delete(remove[1]);
       connections.get(remove[1])?.socket.close(1008, SYNC_DEVICE_REMOVED);
       json(response, 200, { devices: deviceList() }); return;
+    }
+    if (url.pathname.startsWith('/api/v2/delegations')) {
+      const result = await delegations.handle(request, url, incoming, {
+        tasks: aggregate().tasks,
+        transfer: (device, call) => device === 'local' ? requestTask(origin, call) : remoteRequest(device, call),
+      });
+      if (request.method === 'GET') await sendJsonGet(request, response, result);
+      else json(response, 200, result);
+      return;
     }
     const metaId = sessionMetaId(url);
     if (metaId !== undefined) {

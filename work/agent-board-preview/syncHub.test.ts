@@ -134,9 +134,19 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
     const legacySteps = Array.from({ length: 100 }, (_, index) => ({
       id: String(index), at: Date.now(), title: '运行命令', state: 'done', kind: 'command', output: '输出'.repeat(70),
     }));
+    const delegated: string[] = [];
     remote.on('message', raw => {
       const message = JSON.parse(String(raw));
       if (message.type !== 'request') return;
+      if (message.request.path === '/api/v2/tasks/codex%3Atest/messages?limit=1' ||
+          (message.request.path === '/api/v2/tasks/codex%3Atest/messages' && message.request.method === 'POST')) {
+        const payload = message.request.body && JSON.parse(message.request.body);
+        if (payload) delegated.push(payload.text);
+        remote?.send(JSON.stringify({ type: 'reply', id: message.id, reply: { status: 200, type: 'application/json',
+          body: Buffer.from(JSON.stringify(payload ? { id: payload.requestId, state: 'queued' } : { mode: 'queue', messages: [] })).toString('base64'),
+        } }));
+        return;
+      }
       if (message.request.path === '/api/v2/session-launch/local/codex') {
         const launched = message.request.method === 'POST';
         remote?.send(JSON.stringify({ type: 'reply', id: message.id, reply: { status: launched ? 202 : 200, type: 'application/json',
@@ -188,6 +198,25 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
     const denied = await requestWithHost('/api/v2/snapshot', { Host: 'lookout-legacy.example.test:8443', 'If-None-Match': revision });
     assert.equal(denied.status, 403);
     assert.equal(before.capabilities.sessionMeta, true);
+    const collab = '/api/v2/delegations';
+    assert.equal(before.capabilities.delegations, true);
+    assert.equal((await request(view, collab)).status, 404);
+    assert.equal((await request(view, collab, { method: 'POST' })).status, 405);
+    const draft = { title: 'Check', instruction: 'Verify only', requestId: crypto.randomUUID(), toTaskId: remoteId };
+    const savedDraft = await request(hub, collab, { method: 'POST', headers: {
+      Origin: hub, 'Content-Type': 'application/json', 'X-Agent-Lookout-Action': 'board-delegation',
+    }, body: JSON.stringify(draft) });
+    assert.equal(savedDraft.status, 200);
+    const list = await request(hub, collab);
+    assert.equal((await list.json()).items[0].toTaskId, remoteId);
+    assert.equal((await request(hub, collab, { headers: { 'If-None-Match': list.headers.get('etag')! } })).status, 304);
+    const dispatch = await request(hub, collab + '/' + draft.requestId + '/dispatch', {
+      method: 'POST', headers: { Origin: hub, 'Content-Type': 'application/json', 'X-Agent-Lookout-Action': 'board-delegation' },
+      body: JSON.stringify({ revision: 1 }),
+    });
+    assert.equal((await dispatch.json()).delivery, 'queued');
+    assert.equal(delegated.length, 1);
+    assert.match(delegated[0], /Verify only/);
     const metaPath = '/api/v2/tasks/' + encodeURIComponent(remoteId) + '/meta';
     const edit = (origin: string) => request(origin, metaPath, { method: 'PATCH', headers: {
       Origin: origin, 'Content-Type': 'application/json', 'X-Agent-Lookout-Action': 'board-session-meta',

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { commandApprovals } from './commandApprovals.ts';
 import { homedir } from 'node:os';
 import { readAsyncReplies } from './asyncQuestions.ts';
 import { CodexRpcError, connectCodex, type CodexConnection, type CodexEvent, type RpcId } from './codexRpc.ts';
@@ -16,6 +17,7 @@ type Watch = {
   subscribed?: Promise<void>;
   serviceTier?: string;
   pending: Map<RpcId, Pending>;
+  approvals: ReturnType<typeof commandApprovals>;
 };
 type ControlTask = Pick<Task, 'id' | 'tool' | 'surface' | 'status'>;
 
@@ -285,6 +287,7 @@ function userQuestions(raw: unknown): Question[] {
 
 function observe(threadId: string, watch: Watch, event: CodexEvent) {
   if (event.params?.threadId !== threadId) return;
+  watch.approvals.observe(event);
   if (event.method === 'thread/settings/updated') {
     const tier = readServiceTier(event.params.threadSettings?.serviceTier);
     if (tier !== undefined) watch.serviceTier = tier;
@@ -305,7 +308,7 @@ function acquire(thread: string) {
   let watch = watches.get(thread);
   if (!watch) {
     const active: Watch = {
-      pending: new Map(),
+      pending: new Map(), approvals: commandApprovals(thread),
       connection: connectCodex(event => observe(thread, active, event), () => {
         if (watches.get(thread) === active) watches.delete(thread);
       }),
@@ -347,7 +350,8 @@ export async function codexControls(task: ControlTask) {
         watch.pending.delete(key);
       }
     }
-    if (status === 'idle' || (status === 'active' && (direct || waitingOnQuestion))) {
+    const waitingOnApproval = status === 'active' && thread.status?.activeFlags?.includes('waitingOnApproval');
+    if (status === 'idle' || (status === 'active' && (direct || waitingOnQuestion || waitingOnApproval))) {
       await subscribeThread(connection, id, watch);
     }
     const [models, steerTurnId] = await Promise.all([
@@ -363,6 +367,7 @@ export async function codexControls(task: ControlTask) {
       modelOnSend: status === 'notLoaded',
       steerTurnId,
       waitingOnQuestion,
+      approvals: waitingOnApproval ? watch.approvals.list() : undefined,
       prompts: [...watch.pending.values()].map(({ id: promptId, questions, submitted }) => ({
         id: promptId, submission: submitted ? 'pending' as const : undefined,
         questions: questions.map(({ options, ...question }) => ({ ...question, options: options.map(({ label, description }) => ({ label, description })) })),
@@ -434,6 +439,19 @@ export async function switchCodexServiceTier(task: ControlTask, value: unknown) 
     if (error instanceof CodexControlError) throw error;
     throw new CodexControlError('Codex 暂未确认速度切换，请刷新后重试。');
   }
+}
+
+export async function decideCommand(task: ControlTask, input: { approvalId?: unknown; decision?: unknown }) {
+  const thread = toThread(task);
+  const watch = thread && watches.get(thread);
+  if (!thread || !watch) throw new CodexControlError('未连接原会话，请在原客户端核对。');
+  const connection = await watch.connection;
+  return watch.approvals.decide(input.approvalId, input.decision, async () => {
+    const current = await readThread(connection, thread);
+    if (current.status?.type !== 'active' || !current.status.activeFlags?.includes('waitingOnApproval')) return;
+    const turn = await latestTurn(connection, thread);
+    if (turn?.status === 'inProgress' && watches.get(thread) === watch) return turn.id;
+  }, connection.answer);
 }
 
 export async function answerCodexQuestion(task: ControlTask, body: { questionId?: unknown; answers?: unknown }) {

@@ -7,7 +7,7 @@ import { actionRefusalFor, refusalFor } from '../agent-lookout/src/collector/han
 import { createApiSettings, SettingsError } from './apiSettings.ts';
 import { lookoutBuild } from './buildInfo.mjs';
 import { asyncAnswerId, encodeAsyncAnswer, type AsyncPrompt } from './asyncQuestions.ts';
-import { answerCodexQuestion, codexControls, codexQueue, CodexControlError, switchCodexModel, switchCodexServiceTier } from './codexControls.ts';
+import { decideCommand, answerCodexQuestion, codexControls, codexQueue, CodexControlError, switchCodexModel, switchCodexServiceTier } from './codexControls.ts';
 import { localCodexAvailable } from './codexRpc.ts';
 import { decodeImage, IMAGE_DATA_URL_LIMIT, markdownImagePaths } from './conversationImages.ts';
 import { chatImageArchive, chatImageKey, type ChatImageKey } from './chatImageArchive.ts';
@@ -23,8 +23,9 @@ import { compactQuotas } from './quotaSnapshot.ts';
 import { antigravityLaunchModels, createSessionLaunches, SessionLaunchError } from './sessionLaunches.ts';
 import { readModelSelection } from './sessionModel.ts';
 import { prepareSnapshot, sendJsonGet } from './httpJson.ts';
+import { createDelegations } from './delegations.ts';
 import { createSessionMeta, readSessionPatch, sessionMetaId } from './sessionMeta.ts';
-import { SESSION_LAUNCH_BODY_LIMIT, SESSION_LAUNCH_HEADER, sessionLaunchRoute, SyncError } from './syncProtocol.ts';
+import { requestTask, SESSION_LAUNCH_BODY_LIMIT, SESSION_LAUNCH_HEADER, sessionLaunchRoute, SyncError } from './syncProtocol.ts';
 import type { Activity, SessionModelDetails, Snapshot, SubscriptionQuota, Task, ToolId, ToolQuotas } from './types.ts';
 
 const dist = fileURLToPath(new URL('../agent-board-web/dist', import.meta.url));
@@ -41,6 +42,7 @@ const settings = createApiSettings();
 const messages = createSessionMessages();
 const savedImages = chatImageArchive();
 const launches = createSessionLaunches();
+const delegations = createDelegations(process.env.BOARD_INTERVENTION_DB);
 const sessionMeta = createSessionMeta(process.env.BOARD_INTERVENTION_DB);
 const collectorBuild = lookoutBuild();
 const settingsPath = '/api/v2/settings/summarizer';
@@ -61,8 +63,10 @@ let serial = 0;
 const pending = new Map<number, (value: { status: number; body: unknown }) => void>();
 
 function publishSnapshot() {
-  if (snapshot) replySnapshot = prepareSnapshot({
-    ...snapshot, ...sessionMeta.snapshot(snapshot.tasks, 'local|'), collectorBuild, quotas: compactQuotas(quotas), launchers,
+  if (!snapshot) return;
+  const labeled = sessionMeta.snapshot(snapshot.tasks, 'local|');
+  replySnapshot = prepareSnapshot({
+    ...snapshot, ...labeled, capabilities: { ...labeled.capabilities, delegations: true }, collectorBuild, quotas: compactQuotas(quotas), launchers,
   });
 }
 
@@ -252,7 +256,7 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
   const task = snapshot?.tasks.find(item => item.id === id);
   if (!task) { json(response, 404, { error: '当前看板已找不到这条会话。' }); return; }
   if (submit) {
-    const action = body as { type?: unknown; questionId?: unknown; answers?: unknown; model?: unknown; effort?: unknown;
+    const action = body as { type?: unknown; approvalId?: unknown; decision?: unknown; questionId?: unknown; answers?: unknown; model?: unknown; effort?: unknown;
       messageId?: unknown; expectedTurnId?: unknown; serviceTier?: unknown; index?: unknown; source?: unknown } | null;
     if (action?.type === 'save-image') {
       const key = chatImageKey(action.messageId, action.index, action.source);
@@ -265,7 +269,8 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
       json(response, 200, { saved: true });
       return;
     }
-    const result = action?.type === 'answer'
+    const result = action?.type === 'approval' ? await decideCommand(task, action)
+      : action?.type === 'answer'
       ? typeof action.questionId === 'string' && action.questionId.startsWith('async:')
         ? await answerAsyncQuestion(task, action.questionId, action.answers)
         : await answerCodexQuestion(task, action)
@@ -403,6 +408,16 @@ const server = createServer(async (request, response) => {
     if ([settingsPath, settingsPath + '/test', settingsPath + '/models'].includes(url.pathname)) {
       const operation = url.pathname.endsWith('/models') ? 'models' : url.pathname.endsWith('/test') ? 'test' : 'save';
       await apiSettings(request, response, operation);
+      return;
+    }
+    if (url.pathname.startsWith('/api/v2/delegations')) {
+      await initial;
+      const result = await delegations.handle(request, url, 'http://' + request.headers.host, {
+        local: true, tasks: (snapshot?.tasks ?? []).map(task => ({ ...task, id: 'local|' + task.id })),
+        transfer: (_, call) => requestTask('http://127.0.0.1:' + request.socket.localPort, call),
+      });
+      if (request.method === 'GET') await sendJsonGet(request, response, result);
+      else json(response, 200, result);
       return;
     }
     const metaId = sessionMetaId(url);

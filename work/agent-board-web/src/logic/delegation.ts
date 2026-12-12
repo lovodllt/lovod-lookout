@@ -69,6 +69,17 @@ export function targetState(task: Task, demo = false, preview?: { reason?: strin
   return task.status === "working" || task.status === "needs-you" ? "需排队" : "可直发";
 }
 
+export function memberInstruction(goal: string, focus: string, entries: ConversationEntry[]) {
+  const assignment = focus.trim();
+  return quotedInstruction(assignment ? goal.trim() + "\n\n你的分工\n" + assignment : goal, entries);
+}
+
+export function distinctAssignments(focus: string[]) {
+  if (focus.length < 2) return true;
+  const keys = focus.map(s => s.trim().replace(/\s+/g, " ").toLowerCase());
+  return keys.every(Boolean) && new Set(keys).size === keys.length;
+}
+
 export function quotedInstruction(text: string, entries: ConversationEntry[]) {
   return [text.trim(), ...entries.map(entry =>
     (entry.role === "user" ? "引用我的消息" : "引用来源会话的 AI 回复") + "\n" +

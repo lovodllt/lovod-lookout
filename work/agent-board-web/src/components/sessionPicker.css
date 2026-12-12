@@ -75,8 +75,14 @@
 .pick-actions { padding: 12px 18px 16px; display: grid; gap: 8px; flex: none; border-top: 1px solid var(--line); }
 .pick-next { justify-content: center; padding: 9px 14px; background: var(--primary); color: white; border-radius: 8px; font-weight: 600; }
 .pick-next:hover:not(:disabled) { filter: brightness(1.1); }
+.pick-next:disabled { opacity: .5; cursor: not-allowed; }
 .pick-empty { text-align: center; padding: 45px 10px; color: var(--text-3); }
-.pick-targets, .pick-quote { display: grid; justify-items: start; gap: 9px; }
+.pick-targets, .pick-quote { display: grid; grid-template-columns: minmax(0,1fr); justify-items: start; gap: 9px; }
+.pick-member { display: grid; grid-template-columns: minmax(0,1fr); gap: 10px; width: 100%; padding: 12px; border-radius: 12px; border: 1px solid var(--line); }
+.pick-member > .pick-review { background: none; padding: 0; justify-content: space-between; border: 0; }
+.pick-member .del-preview { margin: 0; }
+.delegate-modal .api-form > .pick-link { overflow-wrap: anywhere; text-align: left; }
+.pick-source > .api-note { line-height: 1.45; }
 .pick-review { background: var(--panel-2); border-radius: 9px; border: 1px solid var(--line); width: 100%; padding: 10px 12px; gap: 12px; }
 .pick-review > span { font-size: 12px; color: var(--text-2); max-width: 45%; }
 .pick-review > button { flex: none; }

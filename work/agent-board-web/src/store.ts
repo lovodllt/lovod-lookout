@@ -43,15 +43,16 @@ export function useDelegations(enabled: boolean, active: boolean) {
       ? current : [row, ...current.filter(item => item.id !== row.id)]);
     if (!DEMO) remote.retry();
   }
-  async function create(input: DelegationDraft, from: Task | undefined, to: Task) {
+  async function create(input: DelegationDraft, from: Task, to: Task) {
     if (!enabled) throw new Error("协作接口暂时不可用。");
+    if (!input.fromTaskId || input.fromTaskId === input.toTaskId) throw new Error("请选择不同的领导者和成员会话。");
     if (!DEMO) {
       const saved = await createDelegation(input);
       merge(saved);
       return saved;
     }
     const at = Date.now();
-    const saved: Delegation = { ...input, id: input.requestId, fromTool: from?.tool, fromTitle: from?.title, toTool: to.tool, toTitle: to.title,
+    const saved: Delegation = { ...input, id: input.requestId, fromTool: from.tool, fromTitle: from.title, toTool: to.tool, toTitle: to.title,
       toDevice: to.deviceName, status: "pending", createdAt: at, updatedAt: at, local: true, revision: 1,
       events: [{ at, status: "pending", note: "已保存演示协作单" }] };
     merge(saved);

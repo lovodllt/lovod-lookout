@@ -46,6 +46,11 @@ test('save and review are separate from sending, idempotent and protected from s
   await assert.rejects(call('', draft, 'https://other.test'), /看板内操作/);
   await assert.rejects(call('', { ...draft, dispatch: true }), /单独发送/);
   await assert.rejects(call('', { ...draft, toTaskId: draft.fromTaskId }), /不同/);
+  await assert.rejects(call('', { ...draft, fromTaskId: undefined }), /领导者/);
+  await assert.rejects(call('', { ...draft, fromTaskId: 'missing' }), /领导者/);
+  ctx.tasks[0].deviceOnline = false;
+  await assert.rejects(call('', draft), /领导者设备/);
+  ctx.tasks[0].deviceOnline = true;
   const item = await call('', draft);
   assert.equal(item.status, 'pending');
   assert.equal((await call('', draft)).revision, 1);

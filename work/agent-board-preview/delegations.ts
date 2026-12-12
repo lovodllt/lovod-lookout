@@ -86,9 +86,12 @@ export function createDelegations(statePath?: string) {
     }
     const from = ctx.tasks.find(t => t.id === fromTaskId);
     const to = ctx.tasks.find(t => t.id === toTaskId);
-    if (!to || (fromTaskId && !from) || to.id === fromTaskId) throw new SyncError(400, '请选择不同且存在的会话。');
+    if (!from || !to || to.id === from.id) throw new SyncError(400, '请选择不同的领导者和成员会话。');
+    if (from.deviceOnline === false || from.deviceDataStale || from.deviceReconnecting) {
+      throw new SyncError(409, '领导者设备暂不可用，请重新选择。');
+    }
     const now = Date.now();
-    const item: Entry = { id, title, instruction, acceptanceCriteria, fromTaskId, fromTitle: from?.title, fromTool: from?.tool,
+    const item: Entry = { id, title, instruction, acceptanceCriteria, fromTaskId, fromTitle: from.title, fromTool: from.tool,
       toTaskId, toTitle: to.title, toTool: to.tool, toDevice: to.deviceName, status: 'pending', revision: 1,
       createdAt: now, updatedAt: now, events: [{ at: now, status: 'pending', note: '已保存，尚未发送' }] };
     if (!store().prepare('INSERT OR IGNORE INTO delegations VALUES (?,?,?,?)').run(id, 1, now, JSON.stringify(item)).changes) throw conflict();

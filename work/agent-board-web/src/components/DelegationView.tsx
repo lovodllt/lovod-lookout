@@ -110,9 +110,9 @@ export function DelegationCard({ item, tasks, titleOf, now, onOpen, act, compact
     </header>
     <div className="del-endpoints">
       <div className="del-route">
-        <Endpoint tool={item.fromTool} title={from ? titleOf(from) : item.fromTitle} task={from} onOpen={onOpen} />
+        <Endpoint tool={item.fromTool} title={item.fromTaskId ? "领导者 · " + (from ? titleOf(from) : item.fromTitle ?? "会话不可用") : item.fromTitle} task={from} onOpen={onOpen} />
         <ArrowDown className="route-arrow" size={13} aria-hidden />
-        <Endpoint tool={item.toTool} title={to ? titleOf(to) : item.toTitle ?? TOOL_META[item.toTool].name} task={to} onOpen={onOpen} />
+        <Endpoint tool={item.toTool} title={"成员 · " + (to ? titleOf(to) : item.toTitle ?? TOOL_META[item.toTool].name)} task={to} onOpen={onOpen} />
       </div>
       <div className="del-meta">
         {device && <span className="del-device" title={device}><Monitor size={12} /><span>{device}</span></span>}
@@ -239,7 +239,7 @@ export function DelegationView({ collab, tasks, now, open, onCreate, showApprova
             <span><UserRound size={22} /></span><i /><Plus size={20} /><i /><span><Workflow size={22} /></span>
           </button> : <Workflow size={30} />}
         <h2>{collab.loading ? "正在同步…" : collab.items.length || term ? "没有匹配的协作单" : "暂无协作单"}</h2>
-        {!collab.loading && collab.enabled && !collab.items.length && <p>点击加号，选择执行会话。保存后可预览指令并确认发送。</p>}
+        {!collab.loading && collab.enabled && !collab.items.length && <p>选定或新建领导者，再给成员分工。结果会集中显示在领导者会话里。</p>}
       </div>}
     </>}
   </div>;

@@ -14,7 +14,7 @@ type Preview = { rows: ConversationEntry[]; cursor?: string; error?: boolean; bu
 type Library = ReturnType<typeof useSessionLibrary>;
 
 /** Ephemeral, dialog-scoped cache. Never walk the device history on every keystroke. */
-export function useSessionLibrary() {
+export function useSessionLibrary(tasks: Task[]) {
   const [pages, setPages] = useState(new Map<string, Preview>());
   const live = useRef(new Map<string, AbortController>());
   const cache = useRef(new Map<string, Preview>());
@@ -47,6 +47,19 @@ export function useSessionLibrary() {
       if (live.current.get(id) === controller) live.current.delete(id);
     }
   }, []);
+  // The first preview may have resolved an older thread's previously unknown status.
+  const retried = useRef(new Set<string>());
+  useEffect(() => {
+    for (const task of tasks) {
+      const page = pages.get(task.id);
+      if (!page?.reason?.startsWith("暂时无法确认") || task.status === "unknown") {
+        retried.current.delete(task.id);
+      } else if (!page.busy && !page.error && fresh(task) && !retried.current.has(task.id)) {
+        retried.current.add(task.id);
+        void load(task.id, "retry");
+      }
+    }
+  }, [tasks, pages, load]);
   return { pages, load };
 }
 
@@ -114,7 +127,7 @@ export function sessionName(t: Task) {
 
 export function SessionPicker({ tasks, source, choosingSource, exclude, selected, recent, library, onPick, onSource, onCancel, onLaunch }: {
   tasks: Task[]; source?: Task; choosingSource: boolean; exclude: string[]; selected?: string;
-  recent: Delegation[]; library: Library; onPick: (task: Task) => void; onSource: (reset?: boolean) => void;
+  recent: Delegation[]; library: Library; onPick: (task: Task) => void; onSource: () => void;
   onCancel?: () => void; onLaunch?: () => void;
 }) {
   const [query, setQuery] = useState("");
@@ -165,6 +178,7 @@ export function SessionPicker({ tasks, source, choosingSource, exclude, selected
   });
   const active = rows.find(r => r.t.id === focus) ?? (narrow && peek ? undefined : rows[0]);
   const task = active?.t;
+  const checked = DEMO || !!(task && library.pages.has(task.id) && !library.pages.get(task.id)?.busy);
   const loadPreview = !!task && (!narrow || peek);
   const remaining = pool.filter(({ t }) => fresh(t) && !library.pages.has(t.id) && !rows.some(r => r.t.id === t.id));
   const errors = pool.filter(({ t }) => library.pages.get(t.id)?.error).length;
@@ -219,10 +233,10 @@ export function SessionPicker({ tasks, source, choosingSource, exclude, selected
   }}>
     <div className="pick-tools">
       <div className="pick-source">
-        {choosingSource ? <button type="button" className="pick-link" onClick={() => onSource(true)}>使用「我」作为来源</button> :
+        {choosingSource ? <span className="api-note">领导者负责汇总成员结果</span> :
           <button type="button" className="pick-link" onClick={() => onSource()} title={source && sessionName(source)}>
-            <span>来源</span><strong>{source ? sessionName(source) : "我"}</strong><ChevronDown size={14} /></button>}
-        {onLaunch && <button type="button" className="pick-link" onClick={onLaunch}><Plus size={15} />新会话</button>}
+            <span>领导者</span><strong>{source ? sessionName(source) : "请重新选择"}</strong><ChevronDown size={14} /></button>}
+        {onLaunch && <button type="button" className="pick-link" onClick={onLaunch}><Plus size={15} />{choosingSource ? "新建领导者" : "新会话"}</button>}
         {onCancel && <button type="button" className="pick-link" onClick={cancel}><ArrowLeft size={14} />返回</button>}
       </div>
       <div className="pick-search">
@@ -281,7 +295,7 @@ export function SessionPicker({ tasks, source, choosingSource, exclude, selected
             <span className="pick-title"><strong>{t.meta?.pinned && <Pin size={12} />}<Highlight text={titleOf(t)} words={words} /></strong><time>{ago(lastActivity(t), Date.now())}</time></span>
             <span className="pick-meta"><span><Highlight text={(t.deviceName || "本机") + " · " + TOOL_META[t.tool].name} words={words} /></span>
               {names.get(titleOf(t))! > 1 && <span className="pick-code">{sessionCode(t)}</span>}
-              <span data-state={state}>{choosingSource ? STATUS_LABEL[t.status] : state}</span></span>
+              <span data-state={state}>{state}</span></span>
             <span className="pick-snippet"><Highlight text={snippet || projectOf(t)} words={words} /></span>
           </span>
         </button>)}
@@ -299,9 +313,11 @@ export function SessionPicker({ tasks, source, choosingSource, exclude, selected
             <ConversationPreview task={task} library={library} words={words} />
           </div>
           <div className="pick-actions">
-            <span className="api-note">{choosingSource ? "只会附上你主动勾选的文字。" : !active.canSend ?
+            <span className="api-note">{choosingSource ? !active.canSend ? "领导者需要能通过看板收发消息。" :
+              !checked ? "正在核对会话权限…" : "成员结果会回到此会话，由你确认后发给领导者。" : !active.canSend ?
               "可保存协作单，再复制指令手动转交。" : active.state === "需排队" ? "会话正在工作，发送后可能排队。" : "确认后才会发送指令。"}</span>
-            <button type="button" className="pick-next" onClick={() => onPick(task)}>{choosingSource ? "设为来源" : "写任务"}<ArrowRight size={16} /></button>
+            <button type="button" className="pick-next" disabled={choosingSource && (!checked || !active.canSend)}
+              onClick={() => onPick(task)}>{choosingSource ? "设为领导者" : "写任务"}<ArrowRight size={16} /></button>
           </div>
         </> : <div className="pick-empty">选择会话查看最近对话</div>}
       </div>

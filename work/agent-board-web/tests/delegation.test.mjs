@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { appendHandoffResult, approvalOf, messageOf, outgoingHandoffs, qualifiedId, quotedInstruction, sessionCode, sessionMatch, sessionSearch, targetState } from "../src/logic/delegation.ts";
 import { pageFromURL } from "../src/logic/workspace.ts";
+import { distinctAssignments, memberInstruction } from "../src/logic/delegation.ts";
 
 test("hub and paired views address one target using the same ID", () => {
   assert.equal(qualifiedId({ id: "codex:1" }), "local|codex:1");
@@ -49,6 +50,18 @@ test("the picker distinguishes queued, manual and unavailable sessions", () => {
   assert.equal(targetState({ ...t, deviceDataStale: true }), "数据滞后");
   assert.equal(targetState({ ...t, tool: "gemini", surface: "Antigravity 桌面端" }), "仅手动");
   assert.equal(targetState({ ...t, tool: "gemini", surface: "Antigravity CLI" }), "可直发");
+});
+
+test("each member gets an independent assignment and only its own selected context", () => {
+  assert.ok(distinctAssignments([""]));
+  assert.ok(!distinctAssignments(["修复", ""]));
+  assert.ok(!distinctAssignments(["复查 CLI", " 复查   cli "]));
+  assert.ok(distinctAssignments(["修复", "复查"]));
+  const a = memberInstruction("图片任务", "修复", [{ role: "user", text: "路径 A" }]);
+  const b = memberInstruction("图片任务", "复查", []);
+  assert.match(a, /图片任务.*修复.*路径 A/s);
+  assert.doesNotMatch(b, /路径 A|修复/);
+  assert.equal(memberInstruction("目标", "", []), "目标");
 });
 
 test("only explicitly selected text is added to the instruction", () => {

@@ -202,7 +202,7 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
     assert.equal(before.capabilities.delegations, true);
     assert.equal((await request(view, collab)).status, 404);
     assert.equal((await request(view, collab, { method: 'POST' })).status, 405);
-    const draft = { title: 'Check', instruction: 'Verify only', requestId: crypto.randomUUID(), toTaskId: remoteId };
+    const draft = { title: 'Check', instruction: 'Verify only', requestId: crypto.randomUUID(), fromTaskId: 'local|' + task.id, toTaskId: remoteId };
     const savedDraft = await request(hub, collab, { method: 'POST', headers: {
       Origin: hub, 'Content-Type': 'application/json', 'X-Agent-Lookout-Action': 'board-delegation',
     }, body: JSON.stringify(draft) });

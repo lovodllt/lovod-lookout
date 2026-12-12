@@ -313,8 +313,8 @@ export const patchSessionMeta = (taskId: string, patch: Partial<SessionMeta>) =>
 export const decideApproval = (taskId: string, approvalId: string, decision: ApprovalDecision) =>
   postSessionAction<{ state: "resolved" | "unconfirmed" }>(taskId, { type: "approval", approvalId, decision });
 
-export type DelegationDraft = Pick<Delegation, "title" | "instruction" | "acceptanceCriteria" | "fromTaskId"> & {
-  requestId: string; toTaskId: string;
+export type DelegationDraft = Pick<Delegation, "title" | "instruction" | "acceptanceCriteria"> & {
+  requestId: string; fromTaskId: string; toTaskId: string;
 };
 export type DelegationAction = "dispatch" | "check" | "deliver" | "verify" | "reject" | "cancel";
 

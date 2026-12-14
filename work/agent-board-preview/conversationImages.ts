@@ -4,18 +4,52 @@ import { dirname, extname, isAbsolute, join, parse, relative, resolve, sep } fro
 import { fileURLToPath } from 'node:url';
 import { nodeIo } from '../agent-lookout/src/collector/files/readOnlyIo.ts';
 
+export type ChatImageKey = { message: string; index: number; markdown: boolean };
+
+export function chatImageKey(message: unknown, index: unknown, source: unknown): ChatImageKey | undefined {
+  if (typeof message !== 'string' || !message.length || message.length > 512
+    || typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index > 9999
+    || (source !== undefined && source !== 'markdown')) return;
+  return { message, index, markdown: source === 'markdown' };
+}
+
 export const MAX_IMAGES = 3;
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 export const IMAGE_DATA_URL_LIMIT = Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 40;
 const imagePrefix = /^data:image\/(png|jpeg|gif|webp);base64,/i;
 const imageTypes = new Map([['.png', 'png'], ['.jpg', 'jpeg'], ['.jpeg', 'jpeg'], ['.gif', 'gif'], ['.webp', 'webp']]);
 
+// A stored file reference stays in the collector. The HTTP endpoint only accepts a message and an index.
+export function historyImage(value: unknown) {
+  if (typeof value !== 'string') return null;
+  if (/^data:/i.test(value)) return imageDataUrl(value);
+  if (value.length > 4096) return null;
+  let path=value;
+  if (/^file:/i.test(path)) {
+    try {
+      const url = new URL(path);
+      if (url.host || url.search || url.hash) return null;
+      path=fileURLToPath(url);
+    } catch { return null; }
+  }
+  if (!imageTypes.has(extname(path).toLowerCase()) || /^[\\/]{2}/.test(path) || /[\x00-\x1f]/.test(path)
+      || (!isAbsolute(path) && (path.includes(':') || path.split(/[\\/]/).includes('..')))) return null;
+  return path;
+}
+
+export function generatedImage(value: unknown) {
+  if (typeof value !== 'string' || value.length > IMAGE_DATA_URL_LIMIT) return null;
+  if (imageDataUrl(value)) return value;
+  const format = imageFormat(Buffer.from(value.slice(0,24),'base64'));
+  return format ? imageDataUrl('data:image/'+format+';base64,'+value) : null;
+}
+
 export function markdownImagePaths(text: string) {
   const inlinePaths = new Set<string>();
   const otherPaths = new Set<string>();
   const relativePaths = new Set<string>();
   // Skip code spans and fenced examples, which the chat renderer does not treat as image links.
-  const inline = /```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|(`+)[^\n]*?\1|(!?)\[(?:\\.|[^\]\\\n])*\]\([ \t]*(?:<([^>\n]+)>|((?:\\[() ]|[^()\s])+))(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?[ \t]*\)/g;
+  const inline = /```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|(`+)[^\n]*?\1|(!?)\[(?:\\.|[^\]\\\n])*\]\([ \t]*(?:<([^>\n]+)>|((?:\\[() ]|\\(?![() ])|\([^()\n]*\)|[^()\\\s]|[ \t]+(?=[^ \t"')]))+))(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?[ \t]*\)/g;
   for (const match of text.matchAll(inline)) {
     const target = match[3] ?? match[4];
     if (!target) continue;
@@ -38,7 +72,7 @@ export function markdownImagePaths(text: string) {
     }
     (match[2] && !fileUrl ? inlinePaths : otherPaths).add(path);
   }
-  // Existing archives use the original inline-image indexes as part of their keys.
+  // Keep the original inline indexes stable for older boards.
   return [...new Set([...inlinePaths, ...otherPaths, ...relativePaths])];
 }
 
@@ -47,7 +81,7 @@ function contains(root: string, file: string) {
   return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
 }
 
-type ImageContext = { assistant?: boolean; workspaces?: (string | null)[] };
+type ImageContext = { userAttachment?: boolean; codex?: {home:string; id:string}; assistant?: boolean; workspaces?: (string | null)[] };
 type ImageResult = { status: 200; data: string } | { status: 403 | 404 | 413 | 415; data?: undefined };
 
 // Some collectors report only the account home (or no cwd). Only an assistant's indexed
@@ -73,6 +107,24 @@ async function published(file: string, home: string, ctx: ImageContext) {
   return false;
 }
 
+// Only explicit user attachment records may originate in the normal image, desktop
+// and download folders. A Markdown link never grants this access.
+function personalAttachment(file:string,home:string,ctx:ImageContext) {
+  if (!ctx.userAttachment || ctx.assistant || !contains(home,file)) return false;
+  const parts=relative(home,file).split(sep);
+  return /^(Pictures|Downloads|Desktop|图片|下载|桌面)$/i.test(parts[0]) && !parts.some(p=>p.startsWith('.'));
+}
+
+// A Codex thread can reference its own generated images even when the project root differs.
+function threadArtifact(file:string,ctx:ImageContext) {
+  const client=ctx.codex;
+  if (!ctx.assistant || !client || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(client.id)) return false;
+  const parts=relative(client.home,file).split(sep);
+  return parts[0]==='generated_images' && parts[1]===client.id ||
+    parts[0]==='visualizations' && /^\d{4}$/.test(parts[1]) && /^\d\d$/.test(parts[2]) &&
+    /^\d\d$/.test(parts[3]) && parts[4]===client.id;
+}
+
 export async function resolveMarkdownImage(path: string, workspace: string | null, ctx: ImageContext = {}): Promise<ImageResult> {
   if (!imageTypes.has(extname(path).toLowerCase()) || /^[\\/]{2}/.test(path) || /[\x00-\x1f]/.test(path)) return { status:403 };
   try {
@@ -85,7 +137,8 @@ export async function resolveMarkdownImage(path: string, workspace: string | nul
     const roots = [tmpdir(), ...(process.platform === 'win32' ? [] : ['/mnt/data'])];
     const temp = await Promise.all(roots.map(root => realpath(root).catch(() => undefined)));
     if (!temp.some(root => root && contains(root,actual)) && !(project && contains(project,actual))) {
-      if (project || (workspace && cwd !== home) || relative(input,actual) !== '' || !await published(actual,home,ctx)) return { status:403 };
+      if (relative(input,actual) !== '' || (!threadArtifact(actual,ctx) && !personalAttachment(actual,home,ctx) &&
+          (project || (workspace && cwd !== home) || !await published(actual,home,ctx)))) return { status:403 };
     }
     const file = await nodeIo.openRegular(actual);
     try {

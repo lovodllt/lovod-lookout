@@ -29,8 +29,9 @@ import { newStats, type Activity, type BoardSession, type Snapshot, type Task, t
 
 const env = { ...process.env, AGENT_LOOKOUT_CLAUDE_FEED: 'off', AGENT_LOOKOUT_WAITING_TEXT: 'off', AGENT_LOOKOUT_LAST_MESSAGE: 'off', AGENT_LOOKOUT_ANSWER: 'off', AGENT_LOOKOUT_STOP: 'off' };
 const logs = createLogReader(env);
+const codexHome = resolve(env[CODEX_HOME_ENV]?.trim() || env[CODEX_OWN_HOME_ENV]?.trim() || resolve(homedir(), '.codex'));
 const lockDirectories = {
-  codex: resolve(env[CODEX_HOME_ENV]?.trim() || env[CODEX_OWN_HOME_ENV]?.trim() || resolve(homedir(), '.codex'), WRITER_LOCK_DIR),
+  codex: resolve(codexHome, WRITER_LOCK_DIR),
   antigravity: resolve(env[ANTIGRAVITY_HOME_ENV]?.trim() || resolve(homedir(), ...ANTIGRAVITY_CLI_HOME), 'presence'),
 };
 const claude = createClaudeCodeAdapter({ env });
@@ -172,26 +173,21 @@ parentPort?.on('message', async ({ kind, config, serial, id, limit, maxBytes, be
   if (!session) { send(404, { error: 'not-found' }); return; }
   try {
     if (kind === 'chat-image') {
-      if (markdown) {
-        const cached = references.get(imageKey(id,message,index));
-        let ref = cached && Date.now()-cached.at < 120_000 ? cached : undefined;
-        if (!ref) {
-          const find = (activity: Activity) => activity.conversation?.find(entry => entry.id === message);
-          const entry = find(await logs.read(session, CONVERSATION_PAGE_USERS+1)) ?? find(await logs.read(session,null));
-          const path = entry && markdownImagePaths(entry.text)[index];
-          if (path && entry) ref = { path, assistant:entry.role === 'assistant', at:Date.now() };
-        }
-        if (!ref) { send(404,undefined); return; }
-        const result = await resolveMarkdownImage(ref.path,session.cwd,{
-          assistant:ref.assistant, workspaces:[...sessions.values()].map(t=>t.cwd),
-        });
-        send(result.status,result.data);
-        return;
+      const cached = markdown && references.get(imageKey(id,message,index));
+      let ref = cached && Date.now()-cached.at < 120_000 ? cached : undefined;
+      if (!ref) {
+        const find = (activity: Activity) => activity.conversation?.find(entry => entry.id === message);
+        const entry = find(await logs.read(session, CONVERSATION_PAGE_USERS+1)) ?? find(await logs.read(session,null));
+        const path = entry && (markdown ? markdownImagePaths(entry.text)[index] : entry.images?.[index]);
+        if (!entry || !path) { send(404,undefined); return; }
+        if (!markdown && /^data:image\//i.test(path)) { send(200,path); return; }
+        ref = { path, assistant:entry.role === 'assistant', at:Date.now() };
       }
-      const latest = await logs.read(session, CONVERSATION_PAGE_USERS + 1);
-      const found = latest.conversation?.find(entry => entry.id === message)?.images?.[index];
-      const image = found ?? (await logs.read(session, null)).conversation?.find(entry => entry.id === message)?.images?.[index];
-      send(image ? 200 : 404, image);
+      const result = await resolveMarkdownImage(ref.path,session.cwd,{
+        assistant:ref.assistant, userAttachment:!markdown && !ref.assistant, workspaces:[...sessions.values()].map(t=>t.cwd),
+        codex:session.source==='codex' ? {home:codexHome,id:logs.sessionId(session)} : undefined,
+      });
+      send(result.status,result.data);
       return;
     }
     if (kind === 'conversation') {

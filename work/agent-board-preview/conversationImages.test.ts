@@ -103,3 +103,32 @@ test('home-based sessions resolve indexed project exports but cannot read arbitr
   await truncate(image,9 * 1024 * 1024);
   assert.equal((await read(image)).status,413);
 });
+
+test('only the current Codex thread can reference generated images outside the project',async t=>{
+  const {resolveMarkdownImage,historyImage,chatImageKey}=await import('./conversationImages.ts');
+  const {mkdir}=await import('node:fs/promises');
+  const home=await mkdtemp(join(homedir(),'.lookout-thread-test-'));
+  t.after(()=>rm(home,{recursive:true,force:true}));
+  const id='12345678-1234-1234-1234-123456789abc';
+  const project=join(home,'workspace');
+  await mkdir(project);
+  for(const dir of [join(home,'generated_images',id),join(home,'visualizations','2026','12','14',id)]) {
+    await mkdir(dir,{recursive:true});
+    const image=join(dir,'image.png');
+    await writeFile(image,Buffer.from('89504e470d0a1a0a','hex'));
+    assert.equal(historyImage(pathToFileURL(image).href),image);
+    const read=(thread:string,assistant:boolean)=>resolveMarkdownImage(image,project,{assistant,codex:{home,id:thread}});
+    assert.equal((await read(id,true)).status,200);
+    assert.equal((await read(id,false)).status,403);
+    assert.equal((await read('87654321'+id.slice(8),true)).status,403);
+  }
+  for(const invalid of ['../escape.png','//host/x.jpg','file://host/x.jpg','https://example.test/img.png','a.pdf'])
+    assert.equal(historyImage(invalid),null);
+  assert.equal(chatImageKey('m',-1,undefined),undefined);
+  assert.equal(chatImageKey('m',0,'path'),undefined);
+});
+
+test('Markdown image paths can include a space and a parenthesized version',()=>{
+  const path=join(tmpdir(),'chart (2).png');
+  assert.deepEqual(markdownImagePaths('![图]('+path+')'),[path]);
+});

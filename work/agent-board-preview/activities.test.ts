@@ -428,3 +428,24 @@ test('output caps UTF-8 bytes and lines and preserves an early failure', () => {
   assert.match(text, /Assertion error/);
   assert.match(text, /99 日志/);
 });
+
+test('Codex image history includes local paths and generated outputs beyond the send limit',()=>{
+  const image='data:image/png;base64,iVBORw0KGgo=';
+  const parsed=parseCodex(jsonl([
+    codex(1,{type:'task_started',turn_id:'a'}),
+    codex(2,{type:'user_message',message:'看图',images:[image,image,image],local_images:['fourth.png']}),
+    codex(3,{type:'message',role:'user',content:[{type:'input_text',text:'看图'},{type:'localImage',path:'first.png'}]},'response_item'),
+    codex(4,{type:'image_generation_call',id:'ig',result:image.split(',')[1]},'response_item'),
+    codex(5,{type:'message',role:'assistant',content:[{type:'output_image',image_url:image}]},'response_item'),
+  ]));
+  assert.deepEqual(parsed.conversation?.map(m=>m.images),[[image,image,image,'fourth.png'],[image],[image]]);
+});
+
+test('Claude and Gemini image-only entries preserve regular image parts and skip thought data',()=>{
+  const data='iVBORw0KGgo=';
+  const base64={type:'image',source:{type:'base64',media_type:'image/png',data}};
+  const claude=parseClaude(jsonl([{type:'user',timestamp:stamp(1),uuid:'one',message:{role:'user',content:[base64]}}]));
+  const inlineData={mimeType:'image/png',data};
+  const gemini=parseGeminiCli(jsonl([{type:'user',timestamp:stamp(1),id:'one',content:[{inlineData},{inlineData,thought:true}]}]));
+  for (const result of [claude,gemini]) assert.deepEqual(result.conversation?.[0]?.images,['data:image/png;base64,'+data]);
+});

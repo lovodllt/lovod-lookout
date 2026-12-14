@@ -1,7 +1,7 @@
 import { argsOf, arr, clockMs, commandResult, commandText, content, cut, describeCommand, describeTool, display, duration, durationLabel, editAction, messageDigest, num, obj, scriptActions, sentence, standaloneScriptPatch, stripContext, time } from './traceFields.ts';
 import { replayGeminiMessages } from './geminiReplay.ts';
 import { asyncReplyText, readAsyncPrompt, readAsyncReplies, type AsyncPrompt } from './asyncQuestions.ts';
-import { imageDataUrl, MAX_IMAGES } from './conversationImages.ts';
+import { generatedImage, historyImage } from './conversationImages.ts';
 import { chatFileName, mentionedChatFiles, splitChatAttachments } from './chatAttachments.ts';
 import { summarySentence, summaryText } from './summaryText.ts';
 import { antigravityModelVariant, readModelSelection } from './sessionModel.ts';
@@ -67,12 +67,18 @@ function recentConversation(steps: Step[], chat: Map<string, ChatBody>, userLimi
 }
 
 function imageBlocks(blocks: unknown) {
-  return arr(blocks).filter(block => /^(input_image|output_image|image|local_?image)$/i.test(String(block?.type)))
-    .slice(0, MAX_IMAGES).map(block => {
-      const source = block.source;
-      const base64 = source?.type === 'base64' && typeof source.data === 'string' ? `data:${source.media_type};base64,${source.data}` : undefined;
-      return imageDataUrl(block.image_url?.url ?? block.image_url ?? block.url ?? source?.url ?? base64);
-    });
+  return arr(blocks).flatMap(block => {
+    if (!block || block.thought === true) return [];
+    const inline = block.inlineData ?? block.inline_data;
+    const source = inline ?? block.source;
+    const mime = source?.mimeType ?? source?.mime_type ?? source?.media_type;
+    if (!/^(input_image|output_image|image|local_?image)$/i.test(String(block.type)) &&
+        !(inline && typeof mime === 'string' && mime.startsWith('image/'))) return [];
+    const base64 = (inline || source?.type === 'base64') && typeof source?.data === 'string'
+      ? `data:${mime};base64,${source.data}` : undefined;
+    return [historyImage(block.image_url?.url ?? block.image_url ?? block.url ?? source?.url ?? base64 ?? block.path)
+      ?? generatedImage(block.b64_json)];
+  });
 }
 
 function fileBlocks(blocks: unknown) {
@@ -118,13 +124,22 @@ function activity(depth: Activity['depth'], truncated: boolean, userLimit: numbe
       if (!files.some(item => item.name === file.name)) files.push(file);
     }
     if (!text && !images.length && !files.length) return;
-    const key = `${turnId}:${kind}:${text}`;
+    // Separate image-only replies have no text with which to distinguish them.
+    const key = kind === 'message' && !text && images.length
+      ? `${turnId}:image:${id}` : `${turnId}:${kind}:${text}`;
     const previous = seenMessages.get(key);
     if (previous && !(nativeId && previous.nativeId && nativeId !== previous.nativeId)
       && Math.abs(at - (entries.get(previous.id)?.step.at ?? at)) < 3000) {
       const prior = chat.get(previous.id);
       if (prior) {
-        if (images.length && (!prior.images?.length || (images.some(Boolean) && (nativeId || !prior.images.some(Boolean))))) prior.images = images;
+        if (images.length) {
+          const combined = prior.images?.slice() ?? [];
+          images.forEach((image,index) => {
+            const old = combined[index];
+            if (!old || (image && (!old.startsWith('data:') || (nativeId && image.startsWith('data:'))))) combined[index] = image;
+          });
+          prior.images = combined;
+        }
         if (files.length) {
           const existing = prior.files ?? [];
           prior.files = [...existing, ...files.filter(file => !existing.some(item => item.name === file.name))];
@@ -326,7 +341,7 @@ export function parseCodex(raw: string, truncated = false, userLimit: number | n
     }
     const shown = replies.length ? asyncReplyText(replies) : text;
     const messageId = board.message(id, 'user', at, shown, images, { nativeId, files });
-    if (board.turnId && messageId) inputEvidence.push({ digest: messageDigest(text, images.filter((image): image is string => image !== null)), at, turnId: board.turnId, messageId, clientId });
+    if (board.turnId && messageId) inputEvidence.push({ digest: messageDigest(text, images.filter((image): image is string => !!image?.startsWith('data:'))), at, turnId: board.turnId, messageId, clientId });
   }
   const calls = new Map<string, { id: string; names: string[]; children: string[]; native: Set<string>; orderedResults: boolean; standalonePatch: boolean }>();
   const nativeIds = new Map<string, string>();
@@ -384,7 +399,10 @@ export function parseCodex(raw: string, truncated = false, userLimit: number | n
         continue;
       }
       if (kind === 'user_message' || kind === 'agent_message') {
-        if (kind === 'user_message') userMessage(`message:${wireId}`, at, content(payload.message), arr(payload.images).slice(0, MAX_IMAGES).map(imageDataUrl));
+        if (kind === 'user_message') {
+          const images = [...arr(payload.images), ...arr(payload.local_images ?? payload.localImages)].map(historyImage);
+          userMessage(`message:${wireId}`, at, content(payload.message), images);
+        }
         else board.message(`message:${wireId}`, 'message', at, content(payload.message), [], { phase: assistantPhase(payload.phase) });
         continue;
       }
@@ -457,6 +475,11 @@ export function parseCodex(raw: string, truncated = false, userLimit: number | n
       continue;
     }
     if (row.type !== 'response_item') continue;
+    if (kind === 'image_generation_call' && !/analysis|reasoning/.test(String(payload.phase))) {
+      const image = generatedImage(payload.result);
+      if (image) board.message('image:'+originalId, 'message', at, '', [image], {nativeId:originalId});
+      continue;
+    }
     if (kind === 'message' && (payload.role === 'user' || payload.role === 'assistant') && !/analysis|reasoning/.test(String(payload.phase))) {
       const isUser = payload.role === 'user';
       const metadata = arr(payload.internal_chat_message_metadata_passthrough?.content_item_metadata);
@@ -563,7 +586,7 @@ export function parseAntigravity(raw: string, truncated = false, userLimit: numb
       pending.length = 0;
       tokens = { input: 0, output: 0 };
       board.start(String(index), at);
-      const messageId = board.message(`user:${index}`, 'user', at, text);
+      const messageId = board.message(`user:${index}`, 'user', at, text, imageBlocks(row.content));
       // Antigravity wraps the submitted body and appends metadata to USER_INPUT.
       const submittedText = /^<USER_REQUEST>([\s\S]*)<\/USER_REQUEST>(?=\s*(?:<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>|$))/.exec(text)?.[1] ?? text;
       if (messageId && submittedText) inputEvidence.push({ digest: messageDigest(submittedText), at, turnId: String(index), messageId });
@@ -575,7 +598,7 @@ export function parseAntigravity(raw: string, truncated = false, userLimit: numb
       }
       const calls = arr(row.tool_calls);
       if (calls.length) recognizable = true;
-      if (text) board.message(`message:${index}`, 'message', at, text);
+      board.message(`message:${index}`, 'message', at, text, imageBlocks(row.content));
       if (num(row.input_tokens) !== undefined || num(row.output_tokens) !== undefined) {
         tokens.input += num(row.input_tokens) ?? 0;
         tokens.output += num(row.output_tokens) ?? 0;
@@ -640,18 +663,20 @@ export function parseClaude(raw: string, truncated = false, userLimit: number | 
       }
       if (!blocks.some(block => block?.type === 'tool_result')) {
         const text = stripContext(content(message.content));
-        if (!text || row.isMeta) continue;
+        const images = imageBlocks(blocks);
+        if ((!text && !images.length) || row.isMeta) continue;
         if (/^\[Request interrupted by user/i.test(text)) { board.end(at, 'aborted'); lastAssistant = undefined; continue; }
         if (board.turnSeen && !board.outcome && lastAssistant?.terminal) board.end(lastAssistant.at, 'done');
         board.start(id, at);
-        board.message(`user:${id}`, 'user', at, text);
+        board.message(`user:${id}`, 'user', at, text, images);
         lastAssistant = undefined;
         tokens = { input: 0, output: 0 };
       }
     } else if (row.type === 'assistant' && message.role === 'assistant') {
       if (typeof message.model === 'string' && message.model !== '<synthetic>' && row.isApiErrorMessage !== true) board.setModelUsage(message.model);
       const text = content(message.content);
-      if (text) board.message(`message:${id}`, 'message', at, text);
+      const images = imageBlocks(blocks);
+      board.message(`message:${id}`, 'message', at, text, images);
       const calls = blocks.filter(block => block?.type === 'tool_use');
       for (const call of calls) {
         const name = String(call.name ?? 'tool');
@@ -667,7 +692,7 @@ export function parseClaude(raw: string, truncated = false, userLimit: number | 
         tokens.output += num(usage.output_tokens) ?? 0;
         board.setTokens(tokens);
       }
-      lastAssistant = { at, terminal: !calls.length && Boolean(text) && (message.stop_reason === 'end_turn' || message.stop_reason === 'stop_sequence' || message.stop_reason == null) };
+      lastAssistant = { at, terminal: !calls.length && (!!text || images.length > 0) && (message.stop_reason === 'end_turn' || message.stop_reason === 'stop_sequence' || message.stop_reason == null) };
     } else if (row.type === 'system' && row.subtype === 'turn_duration') board.end(at, 'done', undefined, undefined, undefined, duration(row.durationMs));
     else if (row.type === 'system' && row.subtype === 'api_error') board.error(`error:${id}`, at, row.error?.message ?? row.error);
   }
@@ -750,12 +775,13 @@ export function parseGeminiCli(raw: string, truncated = false, userLimit: number
       lastTerminal = undefined;
       tokens = { input: 0, output: 0 };
       board.start(id, at);
-      board.message(`user:${id}`, 'user', at, text);
+      board.message(`user:${id}`, 'user', at, text, imageBlocks(row.content));
     } else if (row.type === 'gemini') {
       if (typeof row.model === 'string') board.setModelUsage(row.model);
-      board.message(`message:${id}`, 'message', at, text);
+      const images = imageBlocks(row.content);
+      board.message(`message:${id}`, 'message', at, text, images);
       const calls = arr(row.toolCalls);
-      lastTerminal = !calls.length && text ? at : undefined;
+      lastTerminal = !calls.length && (text || images.length) ? at : undefined;
       if (row.tokens) {
         tokens.input += num(row.tokens.input) ?? 0;
         tokens.output += (num(row.tokens.output) ?? 0) + (num(row.tokens.thoughts) ?? 0);

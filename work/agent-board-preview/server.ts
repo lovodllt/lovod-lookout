@@ -9,8 +9,7 @@ import { lookoutBuild } from './buildInfo.mjs';
 import { asyncAnswerId, encodeAsyncAnswer, type AsyncPrompt } from './asyncQuestions.ts';
 import { codexThreadId, decideCommand, answerCodexQuestion, codexControls, codexQueue, CodexControlError, switchCodexModel, switchCodexServiceTier } from './codexControls.ts';
 import { localCodexAvailable } from './codexRpc.ts';
-import { decodeImage, IMAGE_DATA_URL_LIMIT, markdownImagePaths } from './conversationImages.ts';
-import { chatImageArchive, chatImageKey, type ChatImageKey } from './chatImageArchive.ts';
+import { chatImageKey, type ChatImageKey, decodeImage, IMAGE_DATA_URL_LIMIT, markdownImagePaths } from './conversationImages.ts';
 import { CONVERSATION_PAGE_USERS } from './conversationHistory.ts';
 import { CONVERSATION_USER_LIMIT } from './activities.ts';
 import { createSessionMessages, SessionMessageError, type MessageEvents } from './sessionMessages.ts';
@@ -42,7 +41,6 @@ const mime: Record<string, string> = {
 const collector = new Worker(new URL(import.meta.url.endsWith('.ts') ? './collector.ts' : './collector.js', import.meta.url));
 const settings = createApiSettings();
 const messages = createSessionMessages();
-const savedImages = chatImageArchive();
 const launches = createSessionLaunches();
 const delegations = createDelegations(process.env.BOARD_INTERVENTION_DB);
 const sessionMeta = createSessionMeta(process.env.BOARD_INTERVENTION_DB);
@@ -259,18 +257,7 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
   if (!task) { json(response, 404, { error: '当前看板已找不到这条会话。' }); return; }
   if (submit) {
     const action = body as { type?: unknown; approvalId?: unknown; decision?: unknown; questionId?: unknown; answers?: unknown; model?: unknown; effort?: unknown;
-      messageId?: unknown; expectedTurnId?: unknown; serviceTier?: unknown; index?: unknown; source?: unknown } | null;
-    if (action?.type === 'save-image') {
-      const key = chatImageKey(action.messageId, action.index, action.source);
-      if (!key) throw new SessionMessageError('无效的会话图片。', 400);
-      if (!await savedImages.has(id, key)) {
-        const data = await readChatImage(id, key);
-        if (!data || !decodeImage(data)) throw new SessionMessageError('未能读取原图，图片可能已被清理。', 404);
-        await savedImages.save(id, key, data);
-      }
-      json(response, 200, { saved: true });
-      return;
-    }
+      messageId?: unknown; expectedTurnId?: unknown; serviceTier?: unknown } | null;
     const result = action?.type === 'approval' ? await decideCommand(task, action)
       : action?.type === 'answer'
       ? typeof action.questionId === 'string' && action.questionId.startsWith('async:')
@@ -323,7 +310,7 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
     }];
   }) : undefined;
   const imagePath = '/api/v2/tasks/' + encodeURIComponent(id) + '/chat-image';
-  const conversation = data?.conversation && await Promise.all(data.conversation.map(async entry => {
+  const conversation = data?.conversation?.map(entry => {
     const keys: (ChatImageKey | null)[] = [
       ...(entry.images ?? []).map((image, index) => image ? { message: entry.id, index, markdown: false } : null),
       ...markdownImagePaths(entry.text).map((_, index) => ({ message: entry.id, index, markdown: true })),
@@ -332,18 +319,12 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
     const images = keys.map(key => key && imagePath + '?' + new URLSearchParams({
       message: key.message, index: String(key.index), ...(key.markdown ? { source: 'markdown' } : {}),
     }));
-    const archived = await Promise.all(keys.map(key => key && savedImages.has(id, key)));
-    return { ...entry, images, savedImages: archived.flatMap((saved, index) => saved ? [index] : []) };
-  }));
+    return { ...entry, images };
+  });
   const canSteerQueued = queue && codex?.steerTurnId
     ? result.messages.filter(message => message.state === 'queued' && queue.some(item => item.id === message.queueId)).map(message => message.id)
     : undefined;
-  await sendJsonGet(request, response, { ...result, conversation, conversationClipped: data?.conversationClipped, previousCursor: data?.previousCursor, turnUsage: data?.turnUsage, modelDetails, controls, asyncPrompts, canSteerQueued, canArchiveImages: true });
-}
-
-async function readChatImage(id: string, key: ChatImageKey) {
-  const detail = await collectedDetail('chat-image', id, key);
-  if (detail.status === 200 && typeof detail.body === 'string') return detail.body;
+  await sendJsonGet(request, response, { ...result, conversation, conversationClipped: data?.conversationClipped, previousCursor: data?.previousCursor, turnUsage: data?.turnUsage, modelDetails, controls, asyncPrompts, canSteerQueued });
 }
 
 async function taskChatImage(response: ServerResponse, id: string, url: URL) {
@@ -352,16 +333,13 @@ async function taskChatImage(response: ServerResponse, id: string, url: URL) {
     url.searchParams.get('source') ?? undefined);
   await initial;
   if (!key || !snapshot?.tasks.some(task => task.id === id)) { response.writeHead(404).end(); return; }
-  let image = await savedImages.read(id, key);
-  if (!image) {
-    const detail = await collectedDetail('chat-image',id,key);
-    if (detail.status !== 200) {
-      const status = [403,404,413,415].includes(detail.status) ? detail.status : 504;
-      json(response,status,{ error:'image-unavailable', status });
-      return;
-    }
-    image = typeof detail.body === 'string' ? decodeImage(detail.body) : undefined;
+  const detail = await collectedDetail('chat-image', id, key);
+  if (detail.status !== 200) {
+    const status = [403,404,413,415].includes(detail.status) ? detail.status : 504;
+    json(response,status,{ error:'image-unavailable', status });
+    return;
   }
+  const image = typeof detail.body === 'string' ? decodeImage(detail.body) : undefined;
   if (!image) { response.writeHead(415).end(); return; }
   response.writeHead(200, { 'Content-Type': image.type, 'Content-Length': image.body.length });
   response.end(image.body);

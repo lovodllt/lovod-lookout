@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { registerPlugin } from "@capacitor/core";
 import { Check, Download, Expand, LoaderCircle, Minus, Plus, Scan, X } from "lucide-react";
@@ -179,8 +179,8 @@ function PhotoViewer({src,alt,close}:Picture & {close:()=>void}) {
   </dialog>,document.body);
 }
 
-export function ChatPicture({src,alt,compact,children,onError}:Picture & {
-  compact?:boolean;children?:ReactNode;onError?:()=>void;
+export function ChatPicture({src,alt,compact,onError}:Picture & {
+  compact?:boolean;onError?:()=>void;
 }) {
   const [open,setOpen]=useState(false);
   const [failed,setFailed]=useState(false);
@@ -191,7 +191,7 @@ export function ChatPicture({src,alt,compact,children,onError}:Picture & {
       {!compact && <Expand size={16}/>}
     </button>
     {!compact && <span className="photo-actions">
-      <DownloadPicture src={src}/>{children}
+      <DownloadPicture src={src}/>
     </span>}
     {open && <PhotoViewer src={src} alt={alt} close={()=>setOpen(false)}/>}
   </>;

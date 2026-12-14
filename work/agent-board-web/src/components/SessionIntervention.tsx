@@ -1,9 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
-import { Archive, Check, CircleHelp, ArrowDown, ArrowUp, ArrowUpRight, ChevronRight, Ellipsis, FileText, ImageIcon, MessageSquareText, Mic, Plus, Square, Workflow, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
+import { ArrowDown, ArrowUp, ArrowUpRight, ChevronRight, Ellipsis, FileText, ImageIcon, MessageSquareText, Mic, Plus, Square, Workflow, X } from "lucide-react";
 import { capabilityReason, localCodex, outgoingHandoffs } from "../logic/delegation";
 import { LeaderTeams } from "./TeamProjects";
 import { HandoffLink, SessionHandoffs, type HandoffContext } from "./SessionHandoffs";
-import { archiveSessionImage, cancelQueuedMessage, checkSessionReceipt, MessageRequestError, readEarlierMessages, selectSessionModel, selectSessionServiceTier, sendSessionMessage, steerQueuedMessage, useSessionMessages } from "../api";
+import { cancelQueuedMessage, checkSessionReceipt, MessageRequestError, readEarlierMessages, selectSessionModel, selectSessionServiceTier, sendSessionMessage, steerQueuedMessage, useSessionMessages } from "../api";
 import { loadBoardImage } from "../boardTransport";
 import { useSessionDraft } from "../sessionDraft";
 import { dictation, dictationError, type DictationStatus } from "../dictation";
@@ -24,7 +24,7 @@ const LOCAL_RECEIPTS = 20;
 type OutgoingRequest = Parameters<typeof sendSessionMessage>[1];
 type QueueMenu = { id: string; left: number; top: number; opener?: HTMLButtonElement };
 
-function ChatImagePreview({ url, alt, children }: { url: string; alt: string; children: ReactNode }) {
+function ChatImagePreview({ url, alt }: { url: string; alt: string }) {
   const node = useRef<HTMLSpanElement>(null);
   const [src, setSrc] = useState("");
   const [error, setError] = useState("");
@@ -55,44 +55,12 @@ function ChatImagePreview({ url, alt, children }: { url: string; alt: string; ch
     {error ? <button type="button" className="chat-image-placeholder" onClick={() => {
       setError(""); setSrc(""); setAttempt(value => value+1);
     }}><ImageIcon size={15} />{error} · 重试</button> :
-      image ? <ChatPicture src={image} alt={alt} onError={() => setError("图片解码失败")}>{children}</ChatPicture> :
+      image ? <ChatPicture src={image} alt={alt} onError={() => setError("图片解码失败")}/> :
         <span className="chat-image-placeholder"><ImageIcon size={15} />正在读取图片…</span>}
   </span>;
 }
 
-type ArchiveImage = (url: string) => Promise<void>;
-
-function ChatImage({ url, alt, saved, onSave }: { url: string; alt: string; saved: boolean; onSave?: ArchiveImage }) {
-  const [explaining, setExplaining] = useState(false);
-  const [archived, setArchived] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  async function save() {
-    if (!onSave || saving) return;
-    setSaving(true);
-    setError("");
-    try { await onSave(url); setArchived(true); }
-    catch (cause) { setError(cause instanceof MessageRequestError ? cause.message : "暂时无法确认图片已保存，请稍后再试。"); }
-    finally { setSaving(false); }
-  }
-  return <div className="chat-image">
-    <ChatImagePreview key={url} url={url} alt={alt}>
-      {(saved || archived || onSave) && <>
-        {saved || archived ? <small className="photo-kept"><Check size={15}/>会话电脑已留存</small> :
-          <button type="button" className="photo-archive" title="将图片副本保存在本会话所在的电脑" disabled={saving} onClick={() => void save()}>
-            <Archive size={16}/>{saving ? "留存中…" : "在会话电脑留存"}
-          </button>}
-        <button type="button" title="留存和下载的区别" aria-label="留存和下载的区别" aria-expanded={explaining}
-          onClick={()=>setExplaining(!explaining)}><CircleHelp size={15}/></button>
-      </>}
-    </ChatImagePreview>
-    {explaining && <small className="photo-help">留存会在这条会话所在的电脑保存图片副本，方便以后从原消息查看。点下载图标可将图片存到当前设备。</small>}
-    {error && !(saved || archived) && <small role="alert">{error}</small>}
-  </div>;
-}
-
-function MessageContents({ text, role, images, savedImages, files, onArchiveImage }: Pick<ConversationEntry, "text" | "role" | "images" | "savedImages" | "files">
-  & { onArchiveImage?: ArchiveImage }) {
+function MessageContents({ text, role, images, files }: Pick<ConversationEntry, "text" | "role" | "images" | "files">) {
   return <>
     {!!files?.length && <div className="chat-file-list" aria-label="文件附件">
       {files.map((file, index) => file.text === undefined
@@ -106,16 +74,17 @@ function MessageContents({ text, role, images, savedImages, files, onArchiveImag
       {images.map((url, index) => {
         if (!url) return <span key={index} className="chat-image-placeholder"><ImageIcon size={15} />图片附件</span>;
         const alt = `图片附件 ${index + 1}`;
-        return <ChatImage key={url.startsWith("/api/") ? url : index} url={url} alt={alt} saved={savedImages?.includes(index) ?? false}
-          onSave={url.startsWith("/api/v2/tasks/") ? onArchiveImage : undefined} />;
+        return <div className="chat-image" key={url.startsWith("/api/") ? url : index}>
+          <ChatImagePreview key={url} url={url} alt={alt} />
+        </div>;
       })}
     </div>}
     <ChatText text={text} preserveLines={role === "user"} />
   </>;
 }
 
-function ChatBubble({ text, role, at, images, savedImages, files, tool, receipt, onQueueMenu, onArchiveImage }: Omit<ConversationEntry, "id"> & {
-  tool: Task["tool"]; receipt?: SessionMessage; onQueueMenu?: (event: MouseEvent<HTMLElement>) => void; onArchiveImage?: ArchiveImage;
+function ChatBubble({ text, role, at, images, files, tool, receipt, onQueueMenu }: Omit<ConversationEntry, "id"> & {
+  tool: Task["tool"]; receipt?: SessionMessage; onQueueMenu?: (event: MouseEvent<HTMLElement>) => void;
 }) {
   const date = new Date(at);
   return (
@@ -126,7 +95,7 @@ function ChatBubble({ text, role, at, images, savedImages, files, tool, receipt,
           <b>{role === "user" ? "你" : TOOL_META[tool].name}</b>
           <time dateTime={date.toISOString()} title={date.toLocaleString("zh-CN")}>{timeLabel.format(date)}</time>
         </div>
-        <MessageContents text={text} role={role} images={images} files={files} savedImages={savedImages} onArchiveImage={onArchiveImage} />
+        <MessageContents text={text} role={role} images={images} files={files} />
         {receipt && (
           <div className="chat-receipt" aria-live="polite">
             <div className="chat-receipt-line">
@@ -160,7 +129,7 @@ function presentationRows(rows: ChatRow[]) {
   return output;
 }
 
-function AssistantProcess({ notes, elapsedMs, onArchiveImage }: { notes: ConversationEntry[]; elapsedMs?: number; onArchiveImage?: ArchiveImage }) {
+function AssistantProcess({ notes, elapsedMs }: { notes: ConversationEntry[]; elapsedMs?: number }) {
   const [expanded, setExpanded] = useState(false);
   return <li className="chat-process">
     <details onToggle={event => setExpanded(event.currentTarget.open)}>
@@ -169,7 +138,7 @@ function AssistantProcess({ notes, elapsedMs, onArchiveImage }: { notes: Convers
         <ChevronRight size={14} className="chat-disclosure-arrow" />
       </summary>
       {expanded && <ol>
-        {notes.map(note => <li key={note.id}><MessageContents {...note} onArchiveImage={onArchiveImage} /></li>)}
+        {notes.map(note => <li key={note.id}><MessageContents {...note} /></li>)}
       </ol>}
     </details>
   </li>;
@@ -231,8 +200,6 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
   const canConnect = connected && canDraft;
   const pageLimit = messageLimit === "all" ? CONVERSATION_PAGE_USERS : Math.min(CONVERSATION_PAGE_USERS, messageLimit);
   const history = useSessionMessages(open ? task.id : null, pageLimit, task.status === "working" || task.status === "needs-you");
-  const onArchiveImage = !readOnly && connected && !history.error && history.data?.canArchiveImages
-    ? (url: string) => archiveSessionImage(task.id, url) : undefined;
   const messages = history.data?.messages ?? [];
   const latestConversation = history.data?.conversation;
   const conversation = archive ? mergeConversation(archive.rows, latestConversation ?? []) : latestConversation ?? [];
@@ -764,10 +731,10 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
               approval={approval} now={Date.now()} enabled={connected && !readOnly && !history.error} />)}
             <ol className="chat-log" ref={log}>
               {presentationRows(visible).map(row => {
-                if ("notes" in row) return <AssistantProcess key={`process:${row.notes[0].id}`} {...row} onArchiveImage={onArchiveImage} />;
+                if ("notes" in row) return <AssistantProcess key={`process:${row.notes[0].id}`} {...row} />;
                 const receipt = row.receipt;
                 const menu = receipt && (canPromote(receipt) || canCancel(receipt));
-                return <ChatBubble key={row.entry.id} {...row.entry} tool={task.tool} receipt={receipt} onArchiveImage={onArchiveImage}
+                return <ChatBubble key={row.entry.id} {...row.entry} tool={task.tool} receipt={receipt}
                   onQueueMenu={menu ? event => showQueueMenu(event, receipt) : undefined} />;
               })}
             </ol>

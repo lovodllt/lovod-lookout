@@ -422,8 +422,6 @@ pre, code { font-family: var(--mono); }
 .chat-images, .chat-file-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 3px 0 8px; }
 .chat-markdown-image { display: block; max-width: 100%; }
 .chat-image { min-width: 0; max-width: 100%; }
-.chat-image > small { display: block; padding: 3px 0; font-size: 12px; color: var(--text-2); text-align: left; }
-.chat-image > .photo-help { max-width: 320px; line-height: 1.65; }
 .chat-image-placeholder, .chat-load-image { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; color: var(--text-2); }
 .chat-file { max-width: 100%; }
 .chat-file-name {

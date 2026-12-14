@@ -108,7 +108,7 @@ export async function requestTask(origin: string, request: BoardRequest, signal?
       'X-Agent-Lookout-Action': localLaunch ? SESSION_LAUNCH_HEADER : 'board-session-message',
     });
   }
-  const timeout = AbortSignal.timeout(13_000);
+  const timeout = AbortSignal.timeout(route?.detail === 'chat-image' ? 22_000 : 13_000);
   const path = localLaunch ? '/api/v2/session-launch/local/' + launch.tool + launch.search
     : '/api/v2/tasks/' + encodeURIComponent(route!.id) + '/' + route!.detail + route!.search;
   const url = new URL(path, origin);

@@ -138,6 +138,20 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
     remote.on('message', raw => {
       const message = JSON.parse(String(raw));
       if (message.type !== 'request') return;
+      if (message.request.path.startsWith('/api/v2/tasks/codex%3Atest/chat-image?')) {
+        const good = message.request.path.endsWith('index=0');
+        remote?.send(JSON.stringify({ type:'reply', id:message.id, reply:{ status:good ? 200 : 413,
+          type:good ? 'image/png' : 'application/json', body:good ? 'iVBORw0KGgo=' : 'e30=' } }));
+        return;
+      }
+      if (message.request.path === '/api/v2/tasks/codex%3Atest/messages?limit=2') {
+        remote?.send(JSON.stringify({ type:'reply', id:message.id, reply:{ status:200, type:'application/json',
+          body:Buffer.from(JSON.stringify({ conversation:[{ images:[
+            '/api/v2/tasks/codex%3Atest/chat-image?message=reply&source=markdown&index=0',
+            'https://outside.example/other.png',
+          ] }] })).toString('base64') } }));
+        return;
+      }
       if (message.request.path === '/api/v2/tasks/codex%3Atest/messages?limit=1' ||
           (message.request.path === '/api/v2/tasks/codex%3Atest/messages' && message.request.method === 'POST')) {
         const payload = message.request.body && JSON.parse(message.request.body);
@@ -222,6 +236,14 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
     assert.equal((await dispatch.json()).delivery, 'queued');
     assert.equal(delegated.length, 1);
     assert.match(delegated[0], /Verify only/);
+    const remoteTask = '/api/v2/tasks/' + encodeURIComponent(remoteId);
+    const images = (await (await request(hub,remoteTask + '/messages?limit=2')).json()).conversation[0].images;
+    assert.deepEqual(images,[remoteTask + '/chat-image?message=reply&source=markdown&index=0',null]);
+    const picture = await request(hub,images[0]);
+    assert.equal(picture.headers.get('content-type'),'image/png');
+    assert.equal(Buffer.from(await picture.arrayBuffer()).toString('base64'),'iVBORw0KGgo=');
+    assert.equal((await request(hub,images[0].replace('index=0','index=1'))).status,413);
+
     const metaPath = '/api/v2/tasks/' + encodeURIComponent(remoteId) + '/meta';
     const edit = (origin: string) => request(origin, metaPath, { method: 'PATCH', headers: {
       Origin: origin, 'Content-Type': 'application/json', 'X-Agent-Lookout-Action': 'board-session-meta',

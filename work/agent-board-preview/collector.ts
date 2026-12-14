@@ -14,7 +14,7 @@ import { createPoller } from '../agent-lookout/src/collector/poller.ts';
 import type { Session } from '../agent-lookout/src/core/sessions/session.ts';
 import { rulesHeadline } from './activities.ts';
 import { CONVERSATION_PAGE_USERS, conversationPage } from './conversationHistory.ts';
-import { markdownImagePaths, readMarkdownImage } from './conversationImages.ts';
+import { markdownImagePaths, resolveMarkdownImage } from './conversationImages.ts';
 import { settleLinuxSessionLocks } from './linuxSessionLocks.ts';
 import { createLogReader } from './logs.ts';
 import type { MessageEvents } from './sessionMessages.ts';
@@ -144,6 +144,22 @@ async function refresh() {
   } catch (error) { console.error('Collection failed:', error); if (!sessions.size) parentPort?.postMessage({ kind: 'unavailable' }); }
   setTimeout(refresh, 2200);
 }
+// Keep only recently returned image references, never full chat bodies or image bytes.
+const references = new Map<string, { path:string; assistant:boolean; at:number }>();
+const imageKey = (id:string, message:string, index:number) => JSON.stringify([id,message,index]);
+function rememberImages(id:string, entries:NonNullable<Activity['conversation']>) {
+  for (const entry of entries) {
+    const paths = markdownImagePaths(entry.text);
+    paths.slice(0,100).forEach((path,index) => {
+      if (path.length > 4096) return;
+      const key = imageKey(id,entry.id,index);
+      references.delete(key);
+      references.set(key,{ path, assistant:entry.role === 'assistant', at:Date.now() });
+    });
+  }
+  while (references.size > 800) references.delete(references.keys().next().value!);
+}
+
 parentPort?.on('message', async ({ kind, config, serial, id, limit, maxBytes, before, message, index, markdown }) => {
   if (kind === 'configure') {
     summarizer.dispose();
@@ -156,15 +172,23 @@ parentPort?.on('message', async ({ kind, config, serial, id, limit, maxBytes, be
   if (!session) { send(404, { error: 'not-found' }); return; }
   try {
     if (kind === 'chat-image') {
-      const latest = await logs.read(session, CONVERSATION_PAGE_USERS + 1);
       if (markdown) {
-        const find = (activity: Activity) => activity.conversation?.find(entry => entry.id === message);
-        const entry = find(latest) ?? find(await logs.read(session, null));
-        const path = entry && markdownImagePaths(entry.text)[index];
-        const image = path && await readMarkdownImage(path, session.cwd);
-        send(image ? 200 : 404, image);
+        const cached = references.get(imageKey(id,message,index));
+        let ref = cached && Date.now()-cached.at < 120_000 ? cached : undefined;
+        if (!ref) {
+          const find = (activity: Activity) => activity.conversation?.find(entry => entry.id === message);
+          const entry = find(await logs.read(session, CONVERSATION_PAGE_USERS+1)) ?? find(await logs.read(session,null));
+          const path = entry && markdownImagePaths(entry.text)[index];
+          if (path && entry) ref = { path, assistant:entry.role === 'assistant', at:Date.now() };
+        }
+        if (!ref) { send(404,undefined); return; }
+        const result = await resolveMarkdownImage(ref.path,session.cwd,{
+          assistant:ref.assistant, workspaces:[...sessions.values()].map(t=>t.cwd),
+        });
+        send(result.status,result.data);
         return;
       }
+      const latest = await logs.read(session, CONVERSATION_PAGE_USERS + 1);
       const found = latest.conversation?.find(entry => entry.id === message)?.images?.[index];
       const image = found ?? (await logs.read(session, null)).conversation?.find(entry => entry.id === message)?.images?.[index];
       send(image ? 200 : 404, image);
@@ -178,6 +202,7 @@ parentPort?.on('message', async ({ kind, config, serial, id, limit, maxBytes, be
       }
       const page = conversationPage(parsed.conversation ?? [], limit, before, parsed.conversationClipped);
       if (!page) { send(409, { error: '对话记录已变化，请重新打开会话窗口。' }); return; }
+      rememberImages(id,page.conversation);
       const end = parsed.steps.find(isTurnEnd);
       const turnUsage = !before && parsed.outcome && end?.turnId && parsed.tokens?.input !== undefined && parsed.tokens.output !== undefined
         ? { turnId: end.turnId, input: parsed.tokens.input, output: parsed.tokens.output } : undefined;

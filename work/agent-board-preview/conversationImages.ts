@@ -1,6 +1,6 @@
-import { realpath } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { extname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
+import { dirname, extname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { nodeIo } from '../agent-lookout/src/collector/files/readOnlyIo.ts';
 
@@ -13,6 +13,7 @@ const imageTypes = new Map([['.png', 'png'], ['.jpg', 'jpeg'], ['.jpeg', 'jpeg']
 export function markdownImagePaths(text: string) {
   const inlinePaths = new Set<string>();
   const otherPaths = new Set<string>();
+  const relativePaths = new Set<string>();
   // Skip code spans and fenced examples, which the chat renderer does not treat as image links.
   const inline = /```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|(`+)[^\n]*?\1|(!?)\[(?:\\.|[^\]\\\n])*\]\([ \t]*(?:<([^>\n]+)>|((?:\\[() ]|[^()\s])+))(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?[ \t]*\)/g;
   for (const match of text.matchAll(inline)) {
@@ -29,39 +30,85 @@ export function markdownImagePaths(text: string) {
     } else {
       try { path = decodeURIComponent(path); } catch { /* Preserve literal percent signs in filenames. */ }
     }
-    if (!isAbsolute(path) || /^[\\/]{2}/.test(path) || /[\x00-\x1f]/.test(path) || !imageTypes.has(extname(path).toLowerCase())) continue;
+    if (process.platform === 'win32' && /^\/[a-z]:[\\/]/i.test(path)) path = path.slice(1);
+    if (/^[\\/]{2}/.test(path) || /[\x00-\x1f]/.test(path) || !imageTypes.has(extname(path).toLowerCase())) continue;
+    if (!isAbsolute(path)) {
+      if (!path.includes(':') && !path.split(/[\\/]/).includes('..')) relativePaths.add(path);
+      continue;
+    }
     (match[2] && !fileUrl ? inlinePaths : otherPaths).add(path);
   }
   // Existing archives use the original inline-image indexes as part of their keys.
-  return [...new Set([...inlinePaths, ...otherPaths])];
+  return [...new Set([...inlinePaths, ...otherPaths, ...relativePaths])];
+}
+
+function contains(root: string, file: string) {
+  const rel = relative(root,file);
+  return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
+}
+
+type ImageContext = { assistant?: boolean; workspaces?: (string | null)[] };
+type ImageResult = { status: 200; data: string } | { status: 403 | 404 | 413 | 415; data?: undefined };
+
+// Some collectors report only the account home (or no cwd). Only an assistant's indexed
+// artifact can use a known project, never a path supplied to the image endpoint.
+async function published(file: string, home: string, ctx: ImageContext) {
+  if (!ctx.assistant || file.split(sep).some(part => part.startsWith('.'))) return false;
+  for (const dir of new Set(ctx.workspaces)) {
+    if (!dir || !isAbsolute(dir) || !contains(dir,file)) continue;
+    const folder = await realpath(dir).catch(() => undefined);
+    if (folder && folder !== home && folder !== parse(folder).root && !contains(folder,home) && contains(folder,file)) return true;
+  }
+  if (!contains(home,file)) return false;
+  let folder = dirname(file);
+  while (folder !== home && folder !== dirname(folder)) {
+    const project = dirname(folder);
+    if (project === home) break;
+    if (/^(?:outputs?|results?|artifacts?|build)$/i.test(folder.slice(project.length + 1))) {
+      const git = await stat(join(project,'.git')).catch(() => undefined);
+      if (git?.isDirectory() || (await stat(join(project,'AGENTS.md')).catch(() => undefined))?.isFile()) return true;
+    }
+    folder = project;
+  }
+  return false;
+}
+
+export async function resolveMarkdownImage(path: string, workspace: string | null, ctx: ImageContext = {}): Promise<ImageResult> {
+  if (!imageTypes.has(extname(path).toLowerCase()) || /^[\\/]{2}/.test(path) || /[\x00-\x1f]/.test(path)) return { status:403 };
+  try {
+    const home = await realpath(homedir()).catch(() => resolve(homedir()));
+    const cwd = workspace && isAbsolute(workspace) ? await realpath(workspace).catch(() => undefined) : undefined;
+    const project = cwd && cwd !== home && cwd !== parse(cwd).root ? cwd : undefined;
+    if (!isAbsolute(path) && (!project || path.split(/[\\/]/).includes('..') || path.includes(':'))) return { status:403 };
+    const input = resolve(project || home,path);
+    const actual = await realpath(input);
+    const roots = [tmpdir(), ...(process.platform === 'win32' ? [] : ['/mnt/data'])];
+    const temp = await Promise.all(roots.map(root => realpath(root).catch(() => undefined)));
+    if (!temp.some(root => root && contains(root,actual)) && !(project && contains(project,actual))) {
+      if (project || (workspace && cwd !== home) || relative(input,actual) !== '' || !await published(actual,home,ctx)) return { status:403 };
+    }
+    const file = await nodeIo.openRegular(actual);
+    try {
+      if (file.info.size > MAX_IMAGE_BYTES) return { status:413 };
+      if (!file.info.size) return { status:415 };
+      const bytes = Buffer.from(await file.read(0, file.info.size));
+      if (bytes.length !== file.info.size) return { status:404 };
+      const format = imageFormat(bytes);
+      if (!format) return { status:415 };
+      return { status:200, data:'data:image/' + format + ';base64,' + bytes.toString('base64') };
+    } finally { await file.close(); }
+  } catch (e) { return { status: (e as NodeJS.ErrnoException).code === 'EACCES' ? 403 : 404 }; }
 }
 
 export async function readMarkdownImage(path: string, workspace: string | null) {
-  const type = imageTypes.get(extname(path).toLowerCase());
-  if (!type) return;
-  try {
-    const actual = await realpath(path);
-    const allowed = [tmpdir()];
-    if (process.platform !== 'win32') allowed.push('/mnt/data');
-    if (workspace && isAbsolute(workspace)) {
-      const home = await realpath(homedir()).catch(() => resolve(homedir()));
-      const folder = await realpath(workspace).catch(() => undefined);
-      if (folder && folder !== home && folder !== parse(folder).root) allowed.push(folder);
-    }
-    const roots = await Promise.all(allowed.map(root => realpath(root).catch(() => undefined)));
-    if (!roots.some(root => {
-      if (!root) return false;
-      const rel = relative(root, actual);
-      return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
-    })) return;
-    const file = await nodeIo.openRegular(actual);
-    try {
-      if (!file.info.size || file.info.size > MAX_IMAGE_BYTES) return;
-      const bytes = await file.read(0, file.info.size);
-      if (bytes.length !== file.info.size) return;
-      return `data:image/${type};base64,${Buffer.from(bytes).toString('base64')}`;
-    } finally { await file.close(); }
-  } catch { return; }
+  return (await resolveMarkdownImage(path,workspace)).data;
+}
+
+function imageFormat(body: Buffer) {
+  if (body.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'))) return 'png';
+  if (body.subarray(0,3).equals(Buffer.from('ffd8ff','hex'))) return 'jpeg';
+  if (/^GIF8[79]a$/.test(body.toString('ascii',0,6))) return 'gif';
+  if (body.toString('ascii',0,4) === 'RIFF' && body.toString('ascii',8,12) === 'WEBP') return 'webp';
 }
 
 export function imageDataUrl(value: unknown) {
@@ -74,9 +121,6 @@ export function decodeImage(url: string) {
   if (!prefix) return;
   const format = prefix[1].toLowerCase();
   const body = Buffer.from(url.slice(prefix[0].length), 'base64');
-  const valid = format === 'png' ? body.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))
-    : format === 'jpeg' ? body.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex'))
-      : format === 'gif' ? /^GIF8[79]a$/.test(body.toString('ascii', 0, 6))
-        : body.toString('ascii', 0, 4) === 'RIFF' && body.toString('ascii', 8, 12) === 'WEBP';
+  const valid = imageFormat(body) === format;
   if (valid && body.length <= MAX_IMAGE_BYTES) return { body, type: 'image/' + format };
 }

@@ -997,3 +997,4 @@ pre, code { font-family: var(--mono); }
   .filters { padding-inline: 5px; }
   .filters button { gap: 3px; padding-inline: 3px; }
 }
+.chat-image-preview { display: block; min-width: 0; max-width: 100%; }

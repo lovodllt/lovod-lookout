@@ -204,7 +204,7 @@ async function collectedDetail(kind: 'timeline' | 'conversation' | 'chat-image' 
     const timer = setTimeout(() => {
       pending.delete(key);
       done({ status: 500, body: { error: '读取会话记录超时' } });
-    }, 8000);
+    }, kind === 'chat-image' ? 18_000 : 8000);
     pending.set(key, value => { clearTimeout(timer); pending.delete(key); done(value); });
     collector.postMessage({ kind, serial: key, id, ...options });
   });
@@ -353,10 +353,15 @@ async function taskChatImage(response: ServerResponse, id: string, url: URL) {
   if (!key || !snapshot?.tasks.some(task => task.id === id)) { response.writeHead(404).end(); return; }
   let image = await savedImages.read(id, key);
   if (!image) {
-    const data = await readChatImage(id, key);
-    image = data ? decodeImage(data) : undefined;
+    const detail = await collectedDetail('chat-image',id,key);
+    if (detail.status !== 200) {
+      const status = [403,404,413,415].includes(detail.status) ? detail.status : 504;
+      json(response,status,{ error:'image-unavailable', status });
+      return;
+    }
+    image = typeof detail.body === 'string' ? decodeImage(detail.body) : undefined;
   }
-  if (!image) { response.writeHead(404).end(); return; }
+  if (!image) { response.writeHead(415).end(); return; }
   response.writeHead(200, { 'Content-Type': image.type, 'Content-Length': image.body.length });
   response.end(image.body);
 }

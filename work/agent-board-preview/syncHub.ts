@@ -208,7 +208,7 @@ function remoteRequest(device: string, request: BoardRequest, signal?: AbortSign
       else resolve(reply!);
     };
     const aborted = () => done(new SyncError(504, '未收到这台电脑的回执。'));
-    const timer = setTimeout(aborted, 13_500);
+    const timer = setTimeout(aborted, request.path.includes('/chat-image?') ? 40_000 : 13_500);
     remote.pending.set(id, { resolve: reply => done(undefined, reply), reject: done });
     signal?.addEventListener('abort', aborted, { once: true });
     remote.socket.send(JSON.stringify({ type: 'request', id, request }), error => {

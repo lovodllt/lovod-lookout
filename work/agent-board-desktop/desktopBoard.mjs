@@ -249,7 +249,8 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
       const snapshot = incoming.method === 'GET' && url.pathname === '/api/v2/snapshot';
       const conditional = snapshot || (collaboration && incoming.method === 'GET') || (incoming.method === 'GET' && /^\/api\/v2\/tasks\/[^/]+\/(timeline|messages)$/.test(url.pathname));
       if (conditional && typeof incoming.headers['if-none-match'] === 'string') headers['If-None-Match'] = incoming.headers['if-none-match'];
-      deadline = requestDeadline(requestTimeout, client.signal);
+      const image = incoming.method === 'GET' && url.pathname.endsWith('/chat-image');
+      deadline = requestDeadline(image ? Math.max(45_000,requestTimeout) : requestTimeout, client.signal);
       const forwardedPath = pairedMeta ? '/api/v2/tasks/' + encodeURIComponent(connection.id + '|' + decodeURIComponent(taskId)) + '/meta'
         : localLaunch ? '/api/v2/session-launch/local/' + launchTarget[2] : url.pathname;
       const result = await request(destination + forwardedPath + url.search, {

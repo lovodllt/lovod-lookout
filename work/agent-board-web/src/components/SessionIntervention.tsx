@@ -22,34 +22,40 @@ const LOCAL_RECEIPTS = 20;
 type OutgoingRequest = Parameters<typeof sendSessionMessage>[1];
 type QueueMenu = { id: string; left: number; top: number; opener?: HTMLButtonElement };
 
-function ImageRetry({ onRetry }: { onRetry: () => void }) {
-  return <button type="button" className="chat-image-placeholder" onClick={onRetry}>
-    <ImageIcon size={15} />图片暂时无法读取，点击重试
-  </button>;
-}
-
 function ChatImagePreview({ url, alt }: { url: string; alt: string }) {
-  const native = ANDROID && url.startsWith("/api/");
-  const [image, setImage] = useState("");
-  const [failed, setFailed] = useState(false);
+  const node = useRef<HTMLSpanElement>(null);
+  const [src, setSrc] = useState("");
+  const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const local = url.startsWith("/api/");
   useEffect(() => {
-    if (!native) return;
-    let active = true;
-    void loadBoardImage(url).then(
-      value => { if (active) setImage(value); },
-      () => { if (active) setFailed(true); },
-    );
-    return () => { active = false; };
-  }, [native, url, attempt]);
-  if (failed) return <ImageRetry onRetry={() => {
-    setFailed(false);
-    setImage("");
-    setAttempt(value => value + 1);
-  }} />;
-  const src = native ? image : url;
-  return src ? <img src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} />
-    : <span className="chat-image-placeholder"><ImageIcon size={15} />正在读取图片…</span>;
+    if (!local || !node.current) return;
+    const controller = new AbortController();
+    let objectUrl: string | undefined;
+    function load() {
+      void loadBoardImage(url,controller.signal,attempt > 0).then(blob => {
+        if (controller.signal.aborted) return;
+        objectUrl = URL.createObjectURL(blob);
+        setSrc(objectUrl);
+      }).catch(cause => {
+        if (!controller.signal.aborted) setError(cause instanceof Error && cause.name === "Error"
+          ? cause.message : "图片传输失败，请检查网络");
+      });
+    }
+    const observer = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(list => {
+      if (list.some(entry => entry.isIntersecting)) { observer?.disconnect(); load(); }
+    }, { rootMargin:"360px" });
+    if (observer) observer.observe(node.current); else load();
+    return () => { observer?.disconnect(); controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [local, url, attempt]);
+  const image = local ? src : url;
+  return <span ref={node} className="chat-image-preview">
+    {error ? <button type="button" className="chat-image-placeholder" onClick={() => {
+      setError(""); setSrc(""); setAttempt(value => value+1);
+    }}><ImageIcon size={15} />{error} · 重试</button> :
+      image ? <img src={image} alt={alt} loading="lazy" onError={() => setError("图片解码失败")} /> :
+        <span className="chat-image-placeholder"><ImageIcon size={15} />正在读取图片…</span>}
+  </span>;
 }
 
 type ArchiveImage = (url: string) => Promise<void>;

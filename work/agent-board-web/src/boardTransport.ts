@@ -1,3 +1,4 @@
+import { imageQueue, ImageFailure } from "./logic/imageQueue";
 import { Capacitor, CapacitorHttp } from "@capacitor/core";
 
 export const ANDROID = Capacitor.getPlatform() === "android";
@@ -50,16 +51,26 @@ export async function boardFetch(path: string, init: RequestInit = {}, origin?: 
   return new Response(body, { status: result.status, headers: result.headers });
 }
 
-export async function loadBoardImage(path: string) {
-  const url = targetApi(path, savedSyncAddress());
-  const result = await CapacitorHttp.get({
-    url, responseType: "blob", disableRedirects: true, connectTimeout: 5000, readTimeout: 15_000,
-  });
-  const mime = new Headers(result.headers).get("content-type") ?? "";
-  if (result.status !== 200 || !/^image\/(?:png|jpe?g|gif|webp)$/i.test(mime) || typeof result.data !== "string") {
-    throw new Error("图片暂时无法读取。");
+const fetchImage = imageQueue(async url => {
+  const valid = /^image\/(?:png|jpe?g|gif|webp)(?:;|$)/i;
+  if (!ANDROID) {
+    const reply = await fetch(url, { signal: AbortSignal.timeout(50_000), redirect:"error" });
+    if (!reply.ok) throw new ImageFailure(reply.status);
+    if (!valid.test(reply.headers.get("content-type") ?? "")) throw new ImageFailure(415);
+    return reply.blob();
   }
-  return `data:${mime};base64,${result.data.replace(/\s/g, "")}`;
+  const reply = await CapacitorHttp.get({
+    url, responseType:"blob", disableRedirects:true, connectTimeout:5000, readTimeout:50_000,
+  });
+  if (reply.status !== 200) throw new ImageFailure(reply.status);
+  const mime = new Headers(reply.headers).get("content-type") ?? "";
+  if (!valid.test(mime) || typeof reply.data !== "string") throw new ImageFailure(415);
+  const bytes = atob(reply.data.replace(/\s/g, ""));
+  return new Blob([Uint8Array.from(bytes, c => c.charCodeAt(0))], { type:mime });
+});
+
+export function loadBoardImage(path: string, signal: AbortSignal, reload: boolean) {
+  return fetchImage(targetApi(path, ANDROID ? savedSyncAddress() : location.origin), signal, reload);
 }
 
 export function boardDownloadUrl(path: string) {

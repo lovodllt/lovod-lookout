@@ -46,3 +46,60 @@ test('a Markdown attachment is bounded to the session workspace and temporary ou
     assert.equal(await readMarkdownImage(alias, null), undefined);
   }
 });
+
+test('relative markdown links retain existing indexes and cannot escape the project', async t => {
+  const {resolveMarkdownImage}=await import('./conversationImages.ts');
+  const work=await mkdtemp(join(tmpdir(),'lookout-relative-'));
+  t.after(()=>rm(work,{recursive:true,force:true}));
+  const absolute=join(work,'other.png');
+  assert.deepEqual(markdownImagePaths('![a](pic.jpg) ![b]('+absolute+') ![c](../hidden.png)'),[absolute,'pic.jpg']);
+  await writeFile(join(work,'pic.jpg'),Buffer.from('89504e470d0a1a0a','hex'));
+  const image=await resolveMarkdownImage('pic.jpg',work);
+  assert.equal(image.status,200);
+  assert.match(image.data!,/^data:image\/png/);
+  assert.equal((await resolveMarkdownImage('../hidden.png',work)).status,403);
+  assert.equal((await resolveMarkdownImage('pic.jpg',null)).status,403);
+});
+test('only indexed assistant images can fall back from home or unknown cwd to a known workspace', async t=>{
+  const {resolveMarkdownImage}=await import('./conversationImages.ts');
+  const dir=await mkdtemp(join(homedir(),'lookout-session-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const file=join(dir,'artifact.png');
+  await writeFile(file,Buffer.from('89504e470d0a1a0a','hex'));
+  const context={assistant:true,workspaces:[homedir(),dir]};
+  assert.equal((await resolveMarkdownImage(file,homedir(),context)).status,200);
+  assert.equal((await resolveMarkdownImage(file,null,context)).status,200);
+  assert.equal((await resolveMarkdownImage(file,null,{...context,assistant:false})).status,403);
+  assert.equal((await resolveMarkdownImage(file,null,{assistant:true,workspaces:[homedir()]})).status,403);
+  assert.equal((await resolveMarkdownImage(file,tmpdir(),context)).status,403);
+  assert.equal((await resolveMarkdownImage(file+'.png',null,context)).status,404);
+  await writeFile(file,'not an image');
+  assert.equal((await resolveMarkdownImage(file,null,context)).status,415);
+});
+
+test('home-based sessions resolve indexed project exports but cannot read arbitrary home images or symlinks', async t=>{
+  const {resolveMarkdownImage}=await import('./conversationImages.ts');
+  const {mkdir,truncate}=await import('node:fs/promises');
+  const dir=await mkdtemp(join(homedir(),'lookout-project-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const output=join(dir,'output');
+  await mkdir(output);
+  const png=Buffer.from('89504e470d0a1a0a','hex');
+  const image=join(output,'image.png');
+  const privateFile=join(dir,'private.png');
+  const read=(path:string)=>resolveMarkdownImage(path,homedir(),{assistant:true});
+  await writeFile(image,png);
+  await writeFile(privateFile,png);
+  assert.equal((await read(image)).status,403);
+  await writeFile(join(dir,'AGENTS.md'),'');
+  assert.equal((await read(image)).status,200);
+  assert.equal((await read(privateFile)).status,403);
+  assert.equal((await resolveMarkdownImage(image,homedir(),{})).status,403);
+  if(process.platform!=='win32'){
+    const alias=join(output,'symlink.png');
+    await symlink(privateFile,alias);
+    assert.equal((await read(alias)).status,403);
+  }
+  await truncate(image,9 * 1024 * 1024);
+  assert.equal((await read(image)).status,413);
+});

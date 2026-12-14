@@ -37,7 +37,9 @@ export function previewProject(d: TeamDraft) {
     const old = demoTeams().find(t=>t.id === d.previous?.id && t.bindingId === d.previous.bindingId);
     if (!old || old.revision !== d.previous.revision || rosterKey(old)!==rosterKey(p)) throw new Error("请刷新后核对团队。");
     p.bindingId = p.seriesId = old.bindingId;
+    p.workspace = old.workspace;
   } else if (d.bind) bindPreview(p);
+  p.workspace ??= "演示/projects/" + (p.seriesId ?? p.id);
   if (d.assignments) { p.assignments=assignmentsOf(p,d.assignments); p.manualPlan=true; }
   else {
     const plan = planning(p);
@@ -64,7 +66,7 @@ export function changePreview(p: TeamProject, c: TeamChange) {
     for (const j of item.jobs) {
       if (j.state === "done") continue;
       j.sentAt=Date.now();
-      const response = j.kind === "work" && j.to === first && j.round === 1 && item.policy?.interventions ?
+      const response = j.kind === "work" && j.to === first && j.round === 1 && (item.policy?.unlimited || item.policy?.interventions) ?
         JSON.stringify({ask:"L",event:"question",question:"演示：需要独立复核吗？"}) :
         j.kind === "consult" ? "演示：请补充验证条件，并标出不确定性。" :
         j.kind === "moderate" && j.round === 1 ? JSON.stringify({next:[{member:first,task:"演示：针对分歧补充证据。"}]}) :

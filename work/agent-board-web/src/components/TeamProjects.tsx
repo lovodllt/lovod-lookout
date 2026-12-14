@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ArrowUpRight, Link2, Unlink, MessageSquareText, Check, ChevronDown, CirclePause, Clock3, ListChecks, MessagesSquare, NotebookText, Play, Plus, RotateCcw, Users, Workflow } from "lucide-react";
+import { ArrowUpRight, Link2, Unlink, MessageSquareText, Check, ChevronDown, CirclePause, Clock3, ListChecks, MessagesSquare, FolderOpen, Play, Plus, RotateCcw, Users, Workflow } from "lucide-react";
 import { DEMO, changeTeam, createTeam } from "../api";
 import { ago, clock, dayLabel, TOOL_META } from "../format";
 import { qualifiedId, sessionCode, sessionSearch } from "../logic/delegation";
@@ -10,12 +10,13 @@ import { Modal } from "./Modal";
 import { defaultPolicy, TeamMode, TeamLimits, hosting } from "./TeamLimits";
 import { workText } from "../../../agent-board-preview/teamFlow";
 import { ToolMark } from "./ui";
+import { TeamSpace } from "./TeamSpace";
 import "./teams.css";
 
 type Project = TeamProject & { scope: TeamScope };
 const stages = { planning:"拟定分工", review:"等你批准", running:"协作中", summary:"领导者汇总中", delivered:"待验收", verified:"已验收", cancelled:"已停止" };
 const jobStates = { ready:"待发送", sending:"核对回执", queued:"已排队", processing:"执行中", done:"已交付", blocked:"需处理" };
-const kinds = { plan:"规划", work:"任务", ask:"咨询", followup:"继续执行", summary:"汇总", consult:"领导者介入", moderate:"主持讨论" };
+const kinds = { plan:"规划", work:"任务", ask:"咨询", followup:"继续执行", summary:"汇总", consult:"领导者介入", moderate:"主持讨论", notice:"项目通报" };
 const triggerText = {question:"成员请示",blocked:"成员遇阻",dispute:"意见分歧",progress:"阶段成果",failure:"执行异常",quiet:"无新进展"};
 const kindOf = (job: TeamJob) => job.trigger ? triggerText[job.trigger] : kinds[job.kind];
 const amount = (n: number) => n.toLocaleString("zh-CN");
@@ -24,9 +25,9 @@ function usage(jobs: TeamJob[]) {
   return { used:completed.reduce((n,j) => n + (j.tokens ?? 0),0), unknown:completed.some(j => j.tokens == null) };
 }
 
-function ProjectCard({ p, tasks, now, open, expanded, toggle, refresh, shared, enhanced, bindings, inChat, draft }: {
+function ProjectCard({ p, tasks, now, open, expanded, toggle, refresh, shared, enhanced, bindings, workspace, inChat, draft }: {
   p: Project; tasks: Map<string, Task>; now: number; open: (t:Task,chat?:boolean) => void; expanded:boolean; toggle:()=>void;
-  refresh:()=>void; shared:boolean; enhanced:boolean; bindings:boolean; inChat?:boolean; draft?:string;
+  refresh:()=>void; shared:boolean; enhanced:boolean; bindings:boolean; workspace:boolean; inChat?:boolean; draft?:string;
 }) {
   const [tab,setTab] = useState<"work"|"log"|"notes">("work");
   const [dialog,setDialog] = useState<"bind"|"unbind"|"review"|"cancel"|"budget"|"record"|"repeat"|"retry">();
@@ -50,6 +51,7 @@ function ProjectCard({ p, tasks, now, open, expanded, toggle, refresh, shared, e
   const preview = (key:string) => workText({...p,round:1,policy,rounds,jobs:[],
     assignments:Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,v.trim()])),
     members:p.members.map(m=>({...m,prompt:prompts[m.key]?.trim()}))},key,fields[key].trim());
+  const unlimited = p.policy?.unlimited || (workspace && p.stage === "review");
   const active = ["running","summary","planning"].includes(p.stage);
   const blocked = p.jobs.some(j => j.state === "blocked" || (j.state !== "done" && quiet(j)));
   const assigned = Object.keys(p.assignments);
@@ -64,7 +66,7 @@ function ProjectCard({ p, tasks, now, open, expanded, toggle, refresh, shared, e
   const address = (key:string) => key === "L" ? "领导者" : key === "user" ? "你" : key === "team" ? "全体成员" : key;
   function show(mode: NonNullable<typeof dialog>, j?: TeamJob) {
     setDialog(mode); setSelected(j); setError(""); setText(""); setNotes(p.notes); setFields(p.assignments);
-    setPolicy(p.policy ?? defaultPolicy); setManual(!!p.manualPlan);
+    setPolicy({...(p.policy ?? defaultPolicy), unlimited:workspace || undefined}); setManual(!!p.manualPlan);
     if (mode === "repeat") { setNotes(""); setText(""); }
     setPrompts(Object.fromEntries(p.members.map(m => [m.key,m.prompt ?? ""])));
     setBudget(String(p.budget || "")); setRounds(p.rounds); revision.current = p.revision;
@@ -127,14 +129,15 @@ function ProjectCard({ p, tasks, now, open, expanded, toggle, refresh, shared, e
       {p.title !== p.goal && <p className="team-goal">{p.goal}</p>}
       <div className="team-stats">
         <span><ListChecks size={14}/> {p.stage === "review" || p.stage === "planning" ? "尚未派单" : "交付 " + done + " / " + assigned.length}</span>
-        {p.policy?.mode==="discuss" && <span>讨论 {p.round ?? 0} / {p.policy.maxRounds} 轮</span>}
-        {p.policy && <span>领导者介入 {events.length} / {p.policy.interventions}</span>}
-        <span><MessagesSquare size={14}/> 咨询 {p.jobs.filter(j => j.kind === "ask").length} / {p.rounds}</span>
+        {p.policy?.mode==="discuss" && <span>讨论 {p.round ?? 0}{!unlimited && " / "+p.policy.maxRounds} 轮</span>}
+        {p.policy && <span>领导者介入 {events.length}{!unlimited && " / "+p.policy.interventions}</span>}
+        <span><MessagesSquare size={14}/> 咨询 {p.jobs.filter(j => j.kind === "ask").length}{!unlimited && " / "+p.rounds}</span>
         <span>{unknown && !used ? "用量未上报" : amount(used) + (unknown ? "+" : "") + " Token"}{p.budget > 0 && " / " + amount(p.budget)}</span>
         <span><Clock3 size={13}/> {ago(p.updatedAt,now)}</span>
       </div>
+      {p.workspaceError && <div className="team-callout" role="alert">共享目录不可用，已暂停新投递。请检查托管端目录权限。</div>}
       {p.stage === "review" && <div className="team-callout"><span>{p.warning || (p.manualPlan ? "手动分工已保存，尚未投递。请核对每位成员的指令。" : "领导者已提出分工。可以调整任务或让部分成员待命。")}</span>
-        <button className="team-primary" onClick={() => show("review")}>审核分工</button></div>}
+        <button className="team-primary" disabled={p.workspaceError} onClick={() => show("review")}>审核分工</button></div>}
       {active && capped && <div className="team-callout">{unknown ? "有回合未上报用量，无法核对预算。" : "已达到预算。"}已暂停新投递。<button onClick={() => show("budget")}>调整预算</button></div>}
       {active && events.filter(evt=>evt.trigger==="quiet" || evt.trigger==="failure").map(evt => {
         const origin = p.jobs.find(j => j.id === evt.related);
@@ -147,7 +150,7 @@ function ProjectCard({ p, tasks, now, open, expanded, toggle, refresh, shared, e
       <div className="team-tabs">
         <button aria-pressed={tab==="work"} onClick={() => setTab("work")}><Users size={15}/>任务</button>
         <button aria-pressed={tab==="log"} onClick={() => setTab("log")}><MessagesSquare size={15}/>交流 {p.jobs.length}</button>
-        <button aria-pressed={tab==="notes"} onClick={() => setTab("notes")}><NotebookText size={15}/>资料</button>
+        <button aria-pressed={tab==="notes"} onClick={() => setTab("notes")}><FolderOpen size={15}/>{p.workspace ? "共享目录" : "资料"}</button>
       </div>
       {tab==="work" && <div className="team-roster">{roster.map(m => {
         const relevant = p.jobs.filter(j => j.to === m.key);
@@ -168,6 +171,7 @@ function ProjectCard({ p, tasks, now, open, expanded, toggle, refresh, shared, e
           {m.key !== "L" && lastWork(m.key)?.result && <details><summary>查看成员回复</summary><p>{lastWork(m.key)?.result}</p></details>}
         </div>;
       })}</div>}
+      {tab==="notes" && p.workspace && <TeamSpace key={p.id} project={p}/>}
       {tab==="notes" && <div className="team-notes"><strong>共享资料与验收标准</strong><p>{p.notes || "未附共享资料"}</p>
         {p.members.filter(m => m.hint).map(m => <p key={m.key}>{m.key} · {m.hint}</p>)}
         <small>分工参考只在拟稿时给领导者。补充提示只附给对应成员，同一看板可查看项目记录。</small></div>}
@@ -209,7 +213,7 @@ function ProjectCard({ p, tasks, now, open, expanded, toggle, refresh, shared, e
           {p.notes && <p className="api-note">{p.notes}</p>}
           {plan && <details open={!!p.warning}><summary>领导者原回复</summary><pre className="del-preview">{plan.result}</pre></details>}
           {enhanced && <TeamMode policy={policy} setPolicy={setPolicy} />}
-          <span className="api-note">每位成员收到共同目标、共享资料、自己的分工和补充提示。分工留空则待命。</span>
+          <span className="api-note">{policy.unlimited ? "参与成员互见会话 ID 和职责。补充提示只发给对应成员。" : "每位成员收到共同目标、共享资料、自己的分工和补充提示。"}分工留空则待命。</span>
           {p.members.map(m => <div className="team-review" key={m.key}>
             <strong>{m.key} · {m.title}</strong><small>{m.device} · {m.tool} · #{m.id.slice(-7)}</small>
             {m.hint && <span className="api-note">分工参考 · {m.hint}</span>}
@@ -233,11 +237,11 @@ function ProjectCard({ p, tasks, now, open, expanded, toggle, refresh, shared, e
           {draft?.trim() && <button className="pick-link" type="button" disabled={draft.trim().length>1400}
             onClick={()=>setText(draft.trim())}>使用当前聊天草稿{draft.trim().length>1400 && "（请先缩短至 1400 字）"}</button>}
           <label className="api-field">共享资料<textarea maxLength={1100} value={notes} onChange={e => setNotes(e.target.value)}/></label>
-          <span className="api-note">保留成员和补充提示，不附上次的共享资料和交流记录。{manual ? "先审核，批准后才投递。" : "只向领导者发送规划请求，成员任务仍需你批准。"}</span>
+          <span className="api-note">保留成员和补充提示。{p.bindingId && workspace ? "沿用共享目录，本轮记录单独保存。" : "新建独立项目。"}{manual ? "先审核，批准后才投递。" : "只向领导者发送规划请求，成员任务仍需你批准。"}</span>
         </>}
         {(dialog==="review" || dialog==="repeat") && <TeamLimits policy={enhanced ? policy : undefined} setPolicy={setPolicy} rounds={rounds} setRounds={setRounds} budget={budget} setBudget={setBudget}/>}
-        {dialog==="review" && <span className="api-note">{DEMO ? "仅演示，使用模拟回执。" : "批准后自动投递。"}参与成员 {count} 位，成员咨询最多 {rounds} 次。
-          {enhanced && <>领导者事件介入最多 {policy.interventions} 次。{policy.mode === "discuss" && <>讨论最多 {policy.maxRounds} 轮，主持与最终汇总另计。</>}</>}
+        {dialog==="review" && <span className="api-note">{DEMO ? "仅演示，使用模拟回执。" : "批准后自动投递。"}参与成员 {count} 位。{!policy.unlimited && <>成员咨询最多 {rounds} 次。</>}
+          {enhanced && !policy.unlimited && <>领导者事件介入最多 {policy.interventions} 次。{policy.mode === "discuss" && <>讨论最多 {policy.maxRounds} 轮，主持与最终汇总另计。</>}</>}
           原客户端的权限请求仍需你处理。</span>}
         {dialog==="budget" && <label className="api-field">新的 Token 预算（留空关闭）<input type="number" min={0} max={10000000}
           value={budget} onChange={e => setBudget(e.target.value)}/></label>}
@@ -271,7 +275,7 @@ export function TeamProjects({ collab, tasks, now, open, search, create }: {
     {error && <p className="c-failed" role="alert">协作项目读取失败，请刷新核对。</p>}
     {visible.slice().sort((a,b)=>Number(!!b.bindingId)-Number(!!a.bindingId)).map(p => <ProjectCard key={p.scope+p.id} p={p} tasks={byId} now={now}
       expanded={p.id===current} toggle={() => setChosen(p.id===current?"":p.id)} open={open}
-      bindings={collab.teams.bindings(p.scope)} enhanced={collab.teams.supports(p.scope)} refresh={refresh} shared={scopes.includes("desktop") || tasks.some(t => !!t.deviceId)}/>)}
+      workspace={collab.teams.shared(p.scope)} bindings={collab.teams.bindings(p.scope)} enhanced={collab.teams.supports(p.scope)} refresh={refresh} shared={scopes.includes("desktop") || tasks.some(t => !!t.deviceId)}/>)}
     {!visible.length && !error && <div className="collab-empty team-empty">
       <Workflow size={30}/>
       <h2>{loading ? "正在同步…" : search ? "没有匹配的项目" : "创建协作项目"}</h2>
@@ -310,7 +314,7 @@ export function LeaderTeams({ leader, collab, tasks, draft, open }: {
         <small>普通聊天只发给领导者。点“新一轮”可沿用团队，执行和讨论都需重新审核分工。</small>
         {linked.map(p=><ProjectCard key={p.scope+p.id} p={p} tasks={byId} now={Date.now()} open={t=>{setVisible(false);open(t);}}
           expanded={current.id===p.id && selected!==""} toggle={()=>setSelected(current.id===p.id && selected!=="" ? "" : p.bindingId)} refresh={refresh}
-          shared={scopes.includes("desktop") || !!leader.deviceId} enhanced={supports(p.scope)} bindings={bindings(p.scope)}
+          shared={scopes.includes("desktop") || !!leader.deviceId} enhanced={supports(p.scope)} workspace={collab.teams.shared(p.scope)} bindings={bindings(p.scope)}
           draft={draft} inChat />)}
       </div>
     </Modal>}

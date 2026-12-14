@@ -3,7 +3,7 @@ import { newDiagnostics, recordSample } from "./logic/workspace";
 import { detailReader, pollDelay } from "./logic/poll";
 import { demoSnapshot, demoTimeline } from "./mock";
 import { ANDROID, boardFetch } from "./boardTransport";
-import type { TeamChange, TeamDraft, TeamProject, TeamScope } from "../../agent-board-preview/teamTypes";
+import type { TeamChange, TeamDraft, TeamProject, TeamScope, WorkspaceInfo } from "../../agent-board-preview/teamTypes";
 import { readSyncSnapshot, SyncResponseError, type SyncSnapshotCache } from "../../agent-board-desktop/snapshotFetch.mjs";
 import type { ApprovalDecision, CodexQuestionAnswer, ConversationEntry, Delegation, MessageAction, SessionLaunchOptions, SessionLaunchReceipt, SessionMessage, SessionMessages, SessionMeta, Snapshot, SyncDevice, Timeline, ToolId } from "./types";
 
@@ -322,10 +322,32 @@ export type DelegationAction = "dispatch" | "check" | "deliver" | "verify" | "re
 const collaborationPath = "/api/v2/delegations";
 const teamsPath = (scope: TeamScope) => scope === "desktop" ? "/api/v2/teams" : collaborationPath + "/teams";
 export function useTeamList(scope: TeamScope, enabled: boolean) {
-  const read = useMemo(() => detailReader<{ projects: TeamProject[]; coordination?: number; bindings?:boolean }>(boardFetch), []);
+  const read = useMemo(() => detailReader<{ projects: TeamProject[]; coordination?: number; bindings?:boolean; sharedWorkspace?:boolean }>(boardFetch), []);
   const path = teamsPath(scope);
-  return usePoll(enabled ? path : null, async signal => DEMO ? { projects:(await import("./logic/demoTeams")).demoTeams(), coordination:1, bindings:true } : read(path, withTimeout(12_000, signal)), 5000);
+  return usePoll(enabled ? path : null, async signal => DEMO ? { projects:(await import("./logic/demoTeams")).demoTeams(), coordination:1, bindings:true, sharedWorkspace:true } : read(path, withTimeout(12_000, signal)), 5000);
 }
+const projectPath = (scope: TeamScope, id: string) => teamsPath(scope) + "/" + encodeURIComponent(id) + "/workspace";
+async function sharedData<T>(url:string) {
+  if (DEMO) throw new Error("演示项目不会访问真实文件。");
+  const response = await boardFetch(url,{signal:AbortSignal.timeout(30000),cache:"no-store"});
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || "无法读取项目目录。");
+  return data as T;
+}
+export const getWorkspace = (scope:TeamScope, id:string) => sharedData<WorkspaceInfo>(projectPath(scope,id));
+export const downloadShared = (scope:TeamScope,id:string,name:string) =>
+  sharedData<{base64:string;sha256:string}>(projectPath(scope,id)+"?file="+encodeURIComponent(name));
+export async function uploadShared(scope:TeamScope,id:string,file:File) {
+  if (DEMO) throw new Error("演示项目不会上传真实文件。");
+  const base64 = await new Promise<string>((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve(String(reader.result).split(",")[1]);
+    reader.onerror=()=>reject(new Error("无法打开该文件。"));
+    reader.readAsDataURL(file);
+  });
+  return sendJson(projectPath(scope,id),"POST","board-delegation",{name:file.name,base64},30000);
+}
+
 export const createTeam = async (scope: TeamScope, draft: TeamDraft) =>
   DEMO ? (await import("./logic/demoTeams")).previewProject(draft) : sendJson<TeamProject>(teamsPath(scope), "POST", "board-delegation", draft);
 export const changeTeam = async (scope: TeamScope, p: TeamProject, change: TeamChange) =>

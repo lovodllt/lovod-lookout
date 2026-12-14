@@ -107,7 +107,7 @@ export function DelegateModal({ tasks, from, collab, devices, onClose, onSaved }
   const automatic = method !== "cards";
   const manual = method === "manual";
   const [bind, setBind] = useState(true);
-  const [policy, setPolicy] = useState(defaultPolicy);
+  const [settings, setPolicy] = useState(defaultPolicy);
   const [prompts, setPrompts] = useState<Record<string,string>>({});
   const editPrompt = (id: string, value: string) => setPrompts(prev => ({ ...prev, [id]: value }));
   const [scope, setScope] = useState<TeamScope>(teams.scopes[0]);
@@ -122,6 +122,7 @@ export function DelegateModal({ tasks, from, collab, devices, onClose, onSaved }
   const sourcePage = sourceTask && library.pages.get(sourceTask.id);
   const canLead = sourceTask && deliverable(sourceTask, library) && (DEMO || !!sourcePage);
   const enhanced = teams.supports(scope);
+  const policy = {...settings, unlimited:teams.shared(scope) || undefined};
   const textFor = (id: string) => memberInstruction(instruction, focus[id] ?? "", quotes[id] ?? [], prompts[id]);
   const manualValid = !manual || (targets.some(id => focus[id]?.trim()) && targets.every(id => (focus[id] ?? "").length <= 1200)
     && (policy.mode === "discuss" || distinctAssignments(targets.map(id => focus[id] ?? "").filter(text => text.trim()))));

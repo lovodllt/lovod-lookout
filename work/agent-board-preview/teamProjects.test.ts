@@ -206,3 +206,176 @@ test('manually filling an offline assignment prevents its subsequent dispatch', 
   await f.step();
   assert.ok(!f.sent.some(item => item.id === f.targets[1].id));
 });
+
+const policy = { mode:'execute' as const, maxRounds:1, interventions:2, quietMinutes:15, progress:false };
+function approved(f: ReturnType<typeof fixture>, p: TeamProject) {
+  return f.host.update(p.id, p.revision, { action:'approve', assignments:p.assignments, policy:p.policy, budget:p.budget, rounds:p.rounds });
+}
+
+test('manual projects never contact a planner and isolate editable member prompts', async t => {
+  const f=fixture(t);
+  f.draft.policy=policy;
+  f.draft.assignments={M1:'第一项', M2:'第二项'};
+  f.draft.members[0].prompt='仅给第一位';
+  f.draft.members[1].prompt='仅给第二位';
+  const draft=await f.host.create(f.draft);
+  assert.equal(draft.stage,'review');
+  await f.step(3);
+  assert.equal(f.sent.length,0);
+  assert.throws(()=>f.approve(draft),/新版/);
+  const running=f.host.update(draft.id,draft.revision,{action:'approve',assignments:draft.assignments,
+    prompts:{ M1:'修订后的专属要求',M2:'仅给第二位' },policy,rounds:0,budget:0});
+  assert.equal(running.jobs[0].from,'user');
+  await f.step();
+  assert.equal(f.sent.length,2);
+  assert.match(f.sent[0].text,/修订后的专属要求/);
+  assert.doesNotMatch(f.sent[0].text,/仅给第二位/);
+  assert.doesNotMatch(f.sent[1].text,/修订后的专属要求/);
+  for (const j of running.jobs) f.receipt(j,'完成');
+  await f.step(2);
+  assert.equal(f.sent.at(-1)?.id,f.draft.leader);
+  assert.doesNotMatch(f.sent.at(-1)!.text,/仅给第二位|修订后的专属要求/);
+});
+
+test('members raise issues to the leader and receive guidance, without polling the leader for routine status', async t => {
+  for (const event of ['question','dispute','blocked','progress']) {
+    const f=fixture(t);
+    f.draft.policy={...policy,progress:true,interventions:1};
+    f.draft.members[0].prompt='指定回归要求';
+    f.draft.rounds=0;
+    const p=approved(f,await f.plan());
+    assert.doesNotMatch(f.sent[0].text,/指定回归要求/);
+    await f.step(4);
+    assert.equal(f.sent.length,3);
+    f.receipt(p.jobs[1],JSON.stringify({ask:'L',event,question:'是否复测？'}));
+    f.receipt(p.jobs[2],'第二位完成');
+    const ask=(await f.step(2)).jobs.at(-1)!;
+    assert.deepEqual([ask.kind,ask.trigger,ask.from,ask.to],['consult',event,'M1','L']);
+    f.receipt(ask,'按原方案复测');
+    const reply=(await f.step(2)).jobs.at(-1)!;
+    assert.equal(reply.to,'M1');
+    assert.match(reply.text,/按原方案复测/);
+    assert.match(reply.text,/指定回归要求/);
+    f.receipt(reply,'{"ask":"L","question":"超过额度"}');
+    const end=await f.step();
+    assert.equal(end.stage,'summary');
+    assert.equal(end.jobs.filter(j=>j.kind==='consult').length,1);
+  }
+});
+
+test('leader can redirect a review to an assigned member only', async t=>{
+  for (const member of ['M2','M3','L']) {
+    const f=fixture(t);
+    f.draft.policy=policy;
+    const p=approved(f,await f.plan());
+    f.receipt(p.jobs[1],'{"ask":"L","event":"dispute","question":"结论冲突"}');
+    f.receipt(p.jobs[2],'已完成');
+    const consultation=(await f.step(3)).jobs.at(-1)!;
+    f.receipt(consultation,JSON.stringify({member,guidance:'再验证一次'}));
+    const next=(await f.step()).jobs.at(-1)!;
+    if(member==='M2') { assert.equal(next.to,'M2');assert.match(next.text,/再验证/); }
+    else assert.equal(next.kind,'summary');
+  }
+});
+
+test('discussion supports verification, a second round with selected members and forced wrap-up at the approved limit', async t=>{
+  const f=fixture(t);
+  f.draft.policy={...policy,mode:'discuss',maxRounds:2};
+  const p=approved(f,await f.plan());
+  assert.match(p.jobs[1].text,/原权限做验证/);
+  f.receipt(p.jobs[1],'观点 A');
+  f.receipt(p.jobs[2],'观点 B');
+  const chair=(await f.step(3)).jobs.at(-1)!;
+  assert.equal(chair.kind,'moderate');assert.match(chair.text,/观点 A/);
+  f.receipt(chair,'{"next":[{"member":"M1","task":"验证一下"}]}');
+  const next=await f.step(2);
+  assert.equal(next.round,2);
+  assert.equal(next.jobs.at(-1)?.to,'M1');
+  f.receipt(next.jobs.at(-1)!,'实测结果');
+  const summary=await f.step(2);
+  assert.equal(summary.stage,'summary');
+  assert.match(summary.jobs.at(-1)!.text,/实测结果/);
+  assert.match(summary.jobs.at(-1)!.text,/观点 B/);
+  f.receipt(summary.jobs.at(-1)!,'最终总结');
+  assert.equal((await f.step()).stage,'delivered');
+});
+test('discussion can finish early and rejects standby participants in a new round', async t=>{
+  for (const answer of ['共识已达成','{"next":[{"member":"M3","task":"额外工作"}]}']) {
+    const f=fixture(t);
+    f.draft.policy={...policy,mode:'discuss',maxRounds:5};
+    const p=approved(f,await f.plan());
+    for(const j of p.jobs.slice(1)) f.receipt(j,'结论');
+    const chair=(await f.step(3)).jobs.at(-1)!;
+    f.receipt(chair,answer);
+    const next=await f.step();
+    assert.equal(next.stage,answer.startsWith('{')?'summary':'delivered');
+    assert.equal(next.round,1);
+    assert.ok(!next.jobs.some(j=>j.to==='M3'));
+  }
+});
+test('stalled jobs trigger a single durable alert, no resends or spurious offline alerts', async t=>{
+  const f=fixture(t);
+  f.draft.policy=policy;
+  const p=approved(f,await f.plan());
+  f.targets[2].deviceOnline=false;
+  await f.step(2);
+  const time=Date.now();
+  t.mock.method(Date,'now',()=>time+16*60_000);
+  const alerted=await f.step(3);
+  assert.equal(alerted.jobs.filter(j=>j.trigger==='quiet').length,1);
+  const wake=alerted.jobs.at(-1)!;
+  assert.equal(wake.from,'M1');
+  f.reopen();
+  f.receipt(wake,'建议检查日志');
+  const next=await f.step(4);
+  assert.equal(next.jobs.filter(j=>j.trigger==='quiet').length,1);
+  assert.equal(f.sent.filter(j=>j.id===p.members[0].id).length,1);
+  assert.equal(next.stage,'running');
+});
+test('failed jobs escalate without retry and optional progress events respect approval', async t=>{
+  const f=fixture(t); f.draft.policy=policy;
+  const p=approved(f,await f.plan());
+  f.flags.rejected=true;
+  const failed=await f.step();
+  assert.equal(failed.jobs.filter(j=>j.trigger==='failure').length,2);
+  assert.equal(failed.jobs[1].state,'blocked');
+  await f.step(4);
+  assert.equal(f.load().jobs.filter(j=>j.trigger==='failure').length,2);
+  assert.equal(f.sent.filter(s=>s.id===p.members[0].id).length,1);
+  const g=fixture(t);g.draft.policy=policy;
+  const q=approved(g,await g.plan());
+  g.receipt(q.jobs[1],'{"ask":"L","event":"progress","question":"阶段更新"}');
+  await g.step(3);
+  assert.ok(!g.load().jobs.some(j=>j.kind==='consult'));
+});
+test('discussion peer questions allow verification within current permissions; the specific prompt follows its recipient', async t => {
+  const f=fixture(t);
+  f.draft.policy={...policy,mode:'discuss',maxRounds:2};
+  f.draft.members[0].prompt='仅给第一位';
+  f.draft.members[1].prompt='仅给第二位';
+  const p=approved(f,await f.plan());
+  f.receipt(p.jobs[1],'{"ask":"M2","question":"能复核证据吗？"}');
+  f.receipt(p.jobs[2],'已检查');
+  const ask=(await f.step(3)).jobs.at(-1)!;
+  assert.equal(ask.kind,'ask');
+  assert.match(ask.text,/已授权范围内验证/);
+  assert.match(ask.text,/仅给第二位/);
+  assert.doesNotMatch(ask.text,/仅给第一位/);
+});
+test('budget and pause gate escalations; disabled or out-of-range policies cannot start a new round', async t=>{
+  const f=fixture(t); f.draft.policy=policy;
+  await assert.rejects(f.host.create({...f.draft,policy:{...policy,maxRounds:9}}), /轮数/);
+  const review=await f.plan();
+  const running=approved(f,review);
+  f.receipt(running.jobs[1],'{"ask":"L","question":"需要验证吗？"}');
+  f.receipt(running.jobs[2],'完成');
+  const waiting=await f.step(2);
+  const cap=f.host.update(waiting.id,waiting.revision,{action:'budget',budget:150});
+  await f.step(2);
+  assert.equal(f.sent.length,3);
+  const paused=f.host.update(cap.id,cap.revision,{action:'pause'});
+  await f.step(2);
+  assert.equal(f.sent.length,3);
+  f.host.update(paused.id,paused.revision,{action:'cancel'});
+  assert.equal((await f.step()).stage,'cancelled');
+});

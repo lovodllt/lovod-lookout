@@ -4,11 +4,11 @@ import type { IncomingMessage } from 'node:http';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { limitedBytes, SyncError, type BoardReply } from './syncProtocol.ts';
-import { assignmentsOf, budgetIssue, complete, planning, work } from './teamFlow.ts';
-import type { TeamChange, TeamDraft, TeamJob, TeamParticipant, TeamProject } from './teamTypes.ts';
+import { TeamInputError, assignmentsOf, budgetIssue, complete, notifyLeader, planning, work } from './teamFlow.ts';
+import type { TeamChange, TeamDraft, TeamJob, TeamParticipant, TeamPolicy, TeamProject } from './teamTypes.ts';
 import type { ConversationEntry, Task } from './types.ts';
 
-type Target = Pick<Task,'id'|'tool'|'surface'|'title'|'project'|'status'|'meta'> & {
+type Target = Partial<Pick<Task,'updatedAt' | 'stage' | 'current' | 'lastMessage'>> & Pick<Task,'id'|'tool'|'surface'|'title'|'project'|'status'|'meta'> & {
   deviceName?: string; deviceOnline?: boolean; deviceReconnecting?: boolean; deviceDataStale?: boolean;
 };
 type Provider = {
@@ -33,28 +33,43 @@ function limits(rounds: number, budget: number) {
     fail('请选择 0 到 2 次咨询，Token 预算须为非负整数，最多一千万。');
   return { rounds, budget };
 }
+function validatePolicy(input?: TeamPolicy): TeamPolicy | undefined {
+  if (input === undefined) return;
+  if (!input || !['execute','discuss'].includes(input.mode) || typeof input.progress !== 'boolean'
+    || !Number.isSafeInteger(input.maxRounds) || input.maxRounds < 1 || input.maxRounds > 8
+    || !Number.isSafeInteger(input.interventions) || input.interventions < 0 || input.interventions > 8
+    || ![0,5,15,30,60].includes(input.quietMinutes)) fail('请核对讨论轮数、领导者介入次数和提醒间隔。');
+  const { mode, maxRounds, interventions, quietMinutes, progress } = input;
+  return { mode, maxRounds: mode === 'discuss' ? maxRounds : 1, interventions, quietMinutes, progress };
+}
+
 const online = (t?: Target) => t && !t.meta?.archived && t.deviceOnline !== false && !t.deviceReconnecting && !t.deviceDataStale;
 const trusted = (t: Target) => (t.tool === 'codex' && ['CLI','桌面端','IDE 扩展','Codex 客户端'].includes(t.surface))
   || (t.tool === 'gemini' && t.surface === 'Antigravity CLI');
 
 function createProject(d: TeamDraft, tasks: Target[]): TeamProject {
   const seen = new Set<string>();
-  function participant(id: string, key: string, hint = ''): TeamParticipant {
+  function participant(id: string, key: string, hint = '', prompt = ''): TeamParticipant {
     const t = tasks.find(t => t.id === id);
     if (!t || !id.includes('|') || !online(t) || !trusted(t)) fail('会话不可用，请选择在线且能收发消息的会话。');
     if (seen.has(id)) fail('领导者和各成员必须使用不同的会话。');
     seen.add(id);
     return { id, key, title: (t.meta?.alias || t.title).slice(0,100), device: (t.deviceName || '本机').slice(0,72),
-      tool: t.tool, project: (t.project || '').slice(0,80), hint: field(hint, 160) };
+      tool: t.tool, project: (t.project || '').slice(0,80), hint: field(hint, 160), prompt: field(prompt,800) || undefined };
   }
   if (!Array.isArray(d.members) || !d.members.length || d.members.length > 8) fail('请选择 1 到 8 位候选成员。');
   const goal = field(d.goal, 1400, true);
   const now = Date.now();
   const p: TeamProject = { id: d.id, title: field(d.title, 80) || goal.split('\n')[0].slice(0, 50), goal, notes: field(d.notes, 1100),
     revision: 1, createdAt: now, updatedAt: now, stage: 'planning', paused: false, ...limits(d.rounds, d.budget),
-    leader: participant(d.leader, 'L'), members: d.members.map((m,i) => participant(m?.id, 'M' + (i+1), m?.hint)),
+    leader: participant(d.leader, 'L'), members: d.members.map((m,i) => participant(m?.id, 'M' + (i+1), m?.hint, m?.prompt)),
+    policy: validatePolicy(d.policy),
     assignments: {}, jobs: [] };
-  p.jobs.push(planning(p));
+  if (d.assignments !== undefined) {
+    p.assignments = assignmentsOf(p,d.assignments);
+    p.manualPlan = true;
+    p.stage = 'review';
+  } else p.jobs.push(planning(p));
   return p;
 }
 
@@ -64,7 +79,15 @@ function change(p: TeamProject, c: TeamChange) {
   if (c.action === 'verify' && p.stage === 'delivered') { p.stage = 'verified'; return; }
   if (c.action === 'approve' && p.stage === 'review') {
     Object.assign(p, limits(c.rounds, c.budget));
+    if (p.policy && !c.policy) fail('请使用新版看板核对领导者介入规则。');
+    p.policy = validatePolicy(c.policy);
     p.assignments = assignmentsOf(p, c.assignments);
+    if (c.prompts !== undefined) {
+      if (!c.prompts || typeof c.prompts !== 'object' || Array.isArray(c.prompts) ||
+        !Object.keys(c.prompts).every(key => p.members.some(m => m.key === key))) fail('成员提示编号无效。');
+      for (const m of p.members) m.prompt = field(c.prompts[m.key] ?? '',800) || undefined;
+    }
+    p.round = 1;
     p.warning = undefined;
     p.stage = 'running';
     for (const [key, text] of Object.entries(p.assignments)) p.jobs.push(work(p, key, text));
@@ -75,14 +98,15 @@ function change(p: TeamProject, c: TeamChange) {
   if (c.action === 'budget' && (active(p) || p.paused)) { Object.assign(p, limits(p.rounds, c.budget)); return; }
   if ((c.action === 'record' || c.action === 'retry') && active(p)) {
     const j = p.jobs.find(x => x.id === c.job && (x.state === 'blocked'
-      || (c.action === 'record' && x.state === 'ready' && x.note && !x.sentAt)));
+      || (c.action === 'record' && ((x.state === 'ready' && x.note && !x.sentAt)
+        || (x.state !== 'done' && p.jobs.some(evt => evt.trigger === 'quiet' && evt.related === x.id))))));
     if (!j) fail('任务状态已变化。');
     if (c.action === 'record') {
       complete(p, j, field(c.result, 2400, true), true);
       return;
     }
     if (!j.canRetry) fail('无法确定上次投递结果，请核对原会话。');
-    Object.assign(j, { id: randomUUID(), state: 'ready', sentAt: undefined, canRetry: undefined, note: undefined });
+    Object.assign(j, { id: randomUUID(), state: 'ready', sentAt: undefined, canRetry: undefined, note: undefined, activityAt: undefined });
     return;
   }
   fail('当前阶段不能执行此操作。');
@@ -122,6 +146,7 @@ function acceptReceipt(p: TeamProject, j: TeamJob, receipt: Receipt | undefined,
     return;
   }
   if (receipt.state === 'queued' || receipt.state === 'processing') {
+    if (j.state !== receipt.state) j.activityAt = Date.now();
     j.state = receipt.state;
     j.note = receipt.detail;
   } else if (Date.now() - j.sentAt! > 120_000) block(j, '回执仍未确认，请核对原会话。系统不会重发。');
@@ -176,8 +201,11 @@ export function createTeamProjects(file: string, provider: Provider, interval = 
     const j = p.jobs.find(x => x.id === jobId);
     if (!j || !active(p) || j.state === 'done' || j.state === 'blocked') return;
     const before = JSON.stringify(j);
+    const count = p.jobs.length;
     apply(p, j);
-    if (JSON.stringify(j) === before) return;
+    const changed = JSON.stringify(j) !== before;
+    if (j.state === 'blocked') notifyLeader(p,j,'failure',j.note ?? '成员任务受阻');
+    if (!changed && p.jobs.length === count) return;
     save(p);
     return true;
   }
@@ -221,7 +249,18 @@ export function createTeamProjects(file: string, provider: Provider, interval = 
         checked.set(job.id, Date.now());
         let receipt = page.messages?.find(m => m.id === job.id);
         if (!receipt) receipt = (await exchange('?receipt=' + job.id)).receipt;
-        apply((current,j) => acceptReceipt(current, j, receipt, page));
+        apply((current,j) => {
+          acceptReceipt(current, j, receipt, page);
+          const minutes = current.policy?.quietMinutes;
+          if (!minutes || !j.sentAt || !['processing','queued'].includes(j.state)
+            || !receipt || receipt.id !== j.id || !['processing','queued'].includes(receipt.state)
+            || target.status === 'needs-you') return;
+          const activity = Math.max(j.sentAt, j.activityAt ?? 0, target.updatedAt ?? 0, target.stage?.at ?? 0,
+            target.current?.at ?? 0, target.lastMessage?.at ?? 0);
+          if (Date.now() - activity >= minutes * 60_000)
+            notifyLeader(current,j,'quiet', (j.state === 'queued' ? '仍在排队，' : '仍在执行，') +
+              Math.floor((Date.now() - activity) / 60_000) + ' 分钟没有新记录。请判断是否需要人工检查。');
+        });
       }
     } catch {
       apply((_, j) => { j.note = j.sentAt ? '连接中断，恢复后仅核对回执。' : '暂时无法连接，等待重试。'; });
@@ -259,16 +298,20 @@ export function createTeamProjects(file: string, provider: Provider, interval = 
     if (!path || url.search) throw new SyncError(404, '未识别的协作操作。');
     if (request.method === 'GET' && !path[1]) {
       const rows = !db && !existsSync(file) ? [] : store().prepare('SELECT data FROM teams ORDER BY active DESC, updated DESC LIMIT 100').all();
-      return { projects: rows.map(r => JSON.parse(String(r.data))) };
+      return { coordination: 1, projects: rows.map(r => JSON.parse(String(r.data))) };
     }
     if (request.method !== 'POST' || request.headers.origin !== origin || request.headers['x-agent-lookout-action'] !== 'board-delegation'
       || (request.headers['sec-fetch-site'] && request.headers['sec-fetch-site'] !== 'same-origin')
       || !/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] ?? '')) throw new SyncError(403, '请在看板内操作。');
-    const raw = await limitedBytes(request.iterator({ destroyOnReturn: false }), 49152);
+    const raw = await limitedBytes(request.iterator({ destroyOnReturn: false }), 98304);
     let body;
     try { body = JSON.parse(raw.toString('utf8')); } catch { fail('无效的项目内容。'); }
     if (!body || typeof body !== 'object' || Array.isArray(body)) fail('无效的项目内容。');
-    return path[1] ? update(path[1], body.revision, body) : create(body);
+    try { return path[1] ? update(path[1], body.revision, body) : await create(body); }
+    catch (error) {
+      if (error instanceof TeamInputError) fail(error.message);
+      throw error;
+    }
   }
   return { handle, create, update, tick, load, close() { closed = true; clearInterval(timer); db?.close(); } };
 }

@@ -1,3 +1,4 @@
+import { imageSender } from './imageRelay.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
@@ -109,6 +110,7 @@ function connectHub() {
   let snapshotTimer: ReturnType<typeof setTimeout> | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   const liveness = syncHeartbeat();
+  const images = imageSender(part => ws.send(JSON.stringify(part)));
   let snapshotRefresh = false;
   let lastSnapshot: string | undefined;
   const welcomeDeadline = setTimeout(() => ws.terminate(), 18_000);
@@ -163,15 +165,26 @@ function connectHub() {
         void report();
         return;
       }
+      if (connectedAt !== undefined && message.type === 'image-next' && typeof message.id === 'string') {
+        images.next(message.id,message.offset);
+        return;
+      }
       if (connectedAt !== undefined && message.type === 'request' && typeof message.id === 'string' && message.request
         && typeof message.request.path === 'string') {
-        const reply = await requestTask(board, message.request as BoardRequest).catch(errorReply);
-        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'reply', id: message.id, reply }));
+        let reply = await requestTask(board, message.request as BoardRequest).catch(errorReply);
+        if (ws.readyState !== WebSocket.OPEN) return;
+        if (message.imageParts === true && message.request.method === 'GET' && message.request.path.includes('/chat-image?')) {
+          const sent = images.start(message.id,reply);
+          if (sent === true) return;
+          if (sent === 'busy') reply = errorReply(new SyncError(429,'图片传输繁忙。'));
+        }
+        ws.send(JSON.stringify({ type: 'reply', id: message.id, reply }));
       }
     } catch { ws.close(1008, 'Invalid hub response'); }
   });
   ws.on('close', (code, rawReason) => {
     clearTimeout(welcomeDeadline);
+    images.close();
     clearTimeout(snapshotTimer);
     clearInterval(heartbeat);
     if (stopped) return;

@@ -54,13 +54,13 @@ export async function boardFetch(path: string, init: RequestInit = {}, origin?: 
 const fetchImage = imageQueue(async url => {
   const valid = /^image\/(?:png|jpe?g|gif|webp)(?:;|$)/i;
   if (!ANDROID) {
-    const reply = await fetch(url, { signal: AbortSignal.timeout(50_000), redirect:"error" });
+    const reply = await fetch(url, { signal: AbortSignal.timeout(120_000), redirect:"error" });
     if (!reply.ok) throw new ImageFailure(reply.status);
     if (!valid.test(reply.headers.get("content-type") ?? "")) throw new ImageFailure(415);
     return reply.blob();
   }
   const reply = await CapacitorHttp.get({
-    url, responseType:"blob", disableRedirects:true, connectTimeout:5000, readTimeout:50_000,
+    url, responseType:"blob", disableRedirects:true, connectTimeout:5000, readTimeout:120_000,
   });
   if (reply.status !== 200) throw new ImageFailure(reply.status);
   const mime = new Headers(reply.headers).get("content-type") ?? "";

@@ -1,3 +1,4 @@
+import { imageReceiver } from './imageRelay.ts';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createReadStream, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
@@ -56,7 +57,7 @@ const devicePattern = /^[\da-f-]{36}$/;
 type Registered = { id: string; name: string; secret: string };
 type Remote = {
   socket: WebSocket;
-  pending: Map<string, { resolve: (reply: BoardReply) => void; reject: (error: Error) => void }>;
+  pending: Map<string, { resolve: (reply: BoardReply) => void; reject: (error: Error) => void; part?: ReturnType<typeof imageReceiver> }>;
   heartbeat: ReturnType<typeof syncHeartbeat>;
   receivedSnapshot: boolean;
   snapshotRefresh?: boolean;
@@ -208,10 +209,11 @@ function remoteRequest(device: string, request: BoardRequest, signal?: AbortSign
       else resolve(reply!);
     };
     const aborted = () => done(new SyncError(504, '未收到这台电脑的回执。'));
-    const timer = setTimeout(aborted, request.path.includes('/chat-image?') ? 40_000 : 13_500);
-    remote.pending.set(id, { resolve: reply => done(undefined, reply), reject: done });
+    const imageParts = request.method === 'GET' && request.path.includes('/chat-image?');
+    const timer = setTimeout(aborted, imageParts ? 110_000 : 13_500);
+    remote.pending.set(id, { resolve: reply => done(undefined, reply), reject: done, part:imageParts ? imageReceiver() : undefined });
     signal?.addEventListener('abort', aborted, { once: true });
-    remote.socket.send(JSON.stringify({ type: 'request', id, request }), error => {
+    remote.socket.send(JSON.stringify({ type: 'request', id, request, imageParts:imageParts || undefined }), error => {
       if (error) done(new SyncError(503, '设备连接已中断。'));
     });
   });
@@ -479,6 +481,15 @@ websocket.on('connection', ws => {
       if (message.type === 'snapshot-fresh' && link.snapshotRefresh && link.receivedSnapshot) {
         const seen = observed.get(device.id);
         if (seen) seen.lastSeen = seen.at = Date.now();
+      }
+      if (message.type === 'image-part' && typeof message.id === 'string') {
+        const pending = link.pending.get(message.id);
+        if (!pending?.part) return;
+        const part = pending.part(message);
+        if (part === undefined) pending.reject(new SyncError(502,'图片分块不完整。'));
+        else if (typeof part === 'number') ws.send(JSON.stringify({ type:'image-next',id:message.id,offset:part }));
+        else pending.resolve(part);
+        return;
       }
       if (message.type === 'reply' && typeof message.id === 'string') {
         const reply = message.reply as BoardReply | undefined;

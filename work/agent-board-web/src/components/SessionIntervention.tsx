@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
-import { ArrowDown, ArrowUp, ArrowUpRight, ChevronRight, Ellipsis, FileText, ImageIcon, MessageSquareText, Mic, Plus, Square, Workflow, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
+import { Archive, Check, CircleHelp, ArrowDown, ArrowUp, ArrowUpRight, ChevronRight, Ellipsis, FileText, ImageIcon, MessageSquareText, Mic, Plus, Square, Workflow, X } from "lucide-react";
 import { capabilityReason, localCodex, outgoingHandoffs } from "../logic/delegation";
 import { LeaderTeams } from "./TeamProjects";
 import { HandoffLink, SessionHandoffs, type HandoffContext } from "./SessionHandoffs";
@@ -11,6 +11,7 @@ import { duration, TOOL_META } from "../format";
 import type { ConversationEntry, MessageAction, SessionMessage, Task } from "../types";
 import { CONVERSATION_PAGE_USERS, type UserMessageLimit } from "../sessionPreferences";
 import { StatusPill, ToolMark } from "./ui";
+import { ChatPicture } from "./ChatPicture";
 import { ChatText } from "./ChatText";
 import { ChatWindow, ModelControls } from "./ChatWindow";
 import { receiptLabel } from "../logic/workspace";
@@ -23,7 +24,7 @@ const LOCAL_RECEIPTS = 20;
 type OutgoingRequest = Parameters<typeof sendSessionMessage>[1];
 type QueueMenu = { id: string; left: number; top: number; opener?: HTMLButtonElement };
 
-function ChatImagePreview({ url, alt }: { url: string; alt: string }) {
+function ChatImagePreview({ url, alt, children }: { url: string; alt: string; children: ReactNode }) {
   const node = useRef<HTMLSpanElement>(null);
   const [src, setSrc] = useState("");
   const [error, setError] = useState("");
@@ -54,7 +55,7 @@ function ChatImagePreview({ url, alt }: { url: string; alt: string }) {
     {error ? <button type="button" className="chat-image-placeholder" onClick={() => {
       setError(""); setSrc(""); setAttempt(value => value+1);
     }}><ImageIcon size={15} />{error} · 重试</button> :
-      image ? <img src={image} alt={alt} loading="lazy" onError={() => setError("图片解码失败")} /> :
+      image ? <ChatPicture src={image} alt={alt} onError={() => setError("图片解码失败")}>{children}</ChatPicture> :
         <span className="chat-image-placeholder"><ImageIcon size={15} />正在读取图片…</span>}
   </span>;
 }
@@ -62,6 +63,7 @@ function ChatImagePreview({ url, alt }: { url: string; alt: string }) {
 type ArchiveImage = (url: string) => Promise<void>;
 
 function ChatImage({ url, alt, saved, onSave }: { url: string; alt: string; saved: boolean; onSave?: ArchiveImage }) {
+  const [explaining, setExplaining] = useState(false);
   const [archived, setArchived] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -74,10 +76,17 @@ function ChatImage({ url, alt, saved, onSave }: { url: string; alt: string; save
     finally { setSaving(false); }
   }
   return <div className="chat-image">
-    <ChatImagePreview key={url} url={url} alt={alt} />
-    {saved || archived ? <small>已保存到会话附件</small> : onSave && <button type="button" disabled={saving} onClick={() => void save()}>
-      {saving ? "正在保存…" : "保存到会话附件"}
-    </button>}
+    <ChatImagePreview key={url} url={url} alt={alt}>
+      {(saved || archived || onSave) && <>
+        {saved || archived ? <small className="photo-kept"><Check size={15}/>会话电脑已留存</small> :
+          <button type="button" className="photo-archive" title="将图片副本保存在本会话所在的电脑" disabled={saving} onClick={() => void save()}>
+            <Archive size={16}/>{saving ? "留存中…" : "在会话电脑留存"}
+          </button>}
+        <button type="button" title="留存和下载的区别" aria-label="留存和下载的区别" aria-expanded={explaining}
+          onClick={()=>setExplaining(!explaining)}><CircleHelp size={15}/></button>
+      </>}
+    </ChatImagePreview>
+    {explaining && <small className="photo-help">留存会在这条会话所在的电脑保存图片副本，方便以后从原消息查看。点下载图标可将图片存到当前设备。</small>}
     {error && !(saved || archived) && <small role="alert">{error}</small>}
   </div>;
 }
@@ -781,7 +790,7 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
             <div className="chat-composer-box">
               {!!attachments.length && <ul className="chat-draft-files" aria-label="待发送附件">
                 {attachments.map(file => <li key={file.id}>
-                  {file.kind === "image" ? <img src={file.dataUrl} alt="" /> : <FileText size={18} />}
+                  {file.kind === "image" ? <ChatPicture src={file.dataUrl} alt={file.name} compact/> : <FileText size={18} />}
                   <span title={file.name}>{file.name}</span>
                   <button type="button" aria-label={`移除 ${file.name}`} disabled={busy || readingFiles || draftLocked} onClick={() => {
                     pending.current = undefined;

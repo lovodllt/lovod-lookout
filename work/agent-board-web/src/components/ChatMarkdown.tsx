@@ -1,4 +1,5 @@
 import { useRef, useState, type HTMLAttributes, type ImgHTMLAttributes } from "react";
+import { ChatPicture } from "./ChatPicture";
 import { Check, Copy, ImageIcon } from "lucide-react";
 import Markdown, { MarkdownHooks, type Components, type ExtraProps } from "react-markdown";
 import type { Element, Root } from "hast";
@@ -76,7 +77,7 @@ function MessageImage({ alt, src }: ImgHTMLAttributes<HTMLImageElement> & ExtraP
   const [show, setShow] = useState(false);
   if (!src || !/^https?:\/\//i.test(src)) return <>{alt || "图片"}</>;
   return show
-    ? <img className="chat-markdown-image" src={src} alt={alt ?? ""} referrerPolicy="no-referrer" loading="lazy" />
+    ? <span className="chat-markdown-image"><ChatPicture key={src} src={src} alt={alt || "消息图片"} onError={()=>setShow(false)}/></span>
     : <button type="button" className="chat-load-image" onClick={() => setShow(true)}><ImageIcon size={15} />{alt ? `查看图片 · ${alt}` : "查看图片"}</button>;
 }
 

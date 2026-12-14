@@ -173,6 +173,7 @@ export async function readSessionPreview(id: string, limit: number, signal: Abor
     const conversation = demoTimeline(id).steps.flatMap(step => {
       if ((step.kind !== "user" && step.kind !== "message") || !step.text) return [];
       const entry: ConversationEntry = { id: step.id, role: step.kind === "user" ? "user" : "assistant", text: step.text, at: step.at };
+      if (id === "gemini:demo-survey" && step.kind === "user") entry.images = ["/board-512.png"];
       return [entry];
     }).sort((a, b) => a.at - b.at);
     return { messages: [], conversation, reason: "演示会话仅支持查看。" };

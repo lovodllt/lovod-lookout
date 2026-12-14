@@ -47,10 +47,17 @@ const online = (t?: Target) => t && !t.meta?.archived && t.deviceOnline !== fals
 const trusted = (t: Target) => (t.tool === 'codex' && ['CLI','桌面端','IDE 扩展','Codex 客户端'].includes(t.surface))
   || (t.tool === 'gemini' && t.surface === 'Antigravity CLI');
 
-function createProject(d: TeamDraft, tasks: Target[]): TeamProject {
+function createProject(d: TeamDraft, tasks: Target[], previous?: TeamProject): TeamProject {
   const seen = new Set<string>();
   function participant(id: string, key: string, hint = '', prompt = ''): TeamParticipant {
     const t = tasks.find(t => t.id === id);
+    const saved = previous && [previous.leader,...previous.members].find(person=>person.key === key);
+    if (previous && (!saved || saved.id !== id || (t && t.tool !== saved.tool))) fail('绑定成员已变化，请重新核对。');
+    // An offline member remains in its assigned slot. Delivery still requires the original online target.
+    if (saved && key !== 'L' && !online(t)) {
+      seen.add(id);
+      return { ...saved, hint:field(hint,160), prompt:field(prompt,800) || undefined };
+    }
     if (!t || !id.includes('|') || !online(t) || !trusted(t)) fail('会话不可用，请选择在线且能收发消息的会话。');
     if (seen.has(id)) fail('领导者和各成员必须使用不同的会话。');
     seen.add(id);
@@ -58,6 +65,8 @@ function createProject(d: TeamDraft, tasks: Target[]): TeamProject {
       tool: t.tool, project: (t.project || '').slice(0,80), hint: field(hint, 160), prompt: field(prompt,800) || undefined };
   }
   if (!Array.isArray(d.members) || !d.members.length || d.members.length > 8) fail('请选择 1 到 8 位候选成员。');
+  if (previous && previous.members.length !== d.members.length) fail('绑定成员已变化，请重新核对。');
+  if (d.bind !== undefined && typeof d.bind !== 'boolean') fail('绑定选项无效。');
   const goal = field(d.goal, 1400, true);
   const now = Date.now();
   const p: TeamProject = { id: d.id, title: field(d.title, 80) || goal.split('\n')[0].slice(0, 50), goal, notes: field(d.notes, 1100),
@@ -65,6 +74,7 @@ function createProject(d: TeamDraft, tasks: Target[]): TeamProject {
     leader: participant(d.leader, 'L'), members: d.members.map((m,i) => participant(m?.id, 'M' + (i+1), m?.hint, m?.prompt)),
     policy: validatePolicy(d.policy),
     assignments: {}, jobs: [] };
+  if (d.bind || previous) p.seriesId = previous?.seriesId ?? randomUUID();
   if (d.assignments !== undefined) {
     p.assignments = assignmentsOf(p,d.assignments);
     p.manualPlan = true;
@@ -162,7 +172,9 @@ export function createTeamProjects(file: string, provider: Provider, interval = 
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     closeSync(openSync(file, 'a', 0o600));
     db = new DatabaseSync(file);
-    db.exec('PRAGMA busy_timeout=1000; CREATE TABLE IF NOT EXISTS teams(id TEXT PRIMARY KEY, revision INTEGER, updated INTEGER, active INTEGER, signature TEXT, data TEXT)');
+    db.exec(`PRAGMA busy_timeout=1000;
+      CREATE TABLE IF NOT EXISTS teams(id TEXT PRIMARY KEY, revision INTEGER, updated INTEGER, active INTEGER, signature TEXT, data TEXT);
+      CREATE TABLE IF NOT EXISTS team_bindings(id TEXT PRIMARY KEY, roster TEXT UNIQUE NOT NULL, project TEXT UNIQUE NOT NULL);`);
     return db;
   }
   function load(id: string) {
@@ -178,21 +190,70 @@ export function createTeamProjects(file: string, provider: Provider, interval = 
     if (!out.changes) throw new SyncError(409, '项目已更新，请刷新后核对。');
     return p;
   }
+  function transaction<T>(run: () => T) {
+    const s = store();
+    s.exec('BEGIN IMMEDIATE');
+    try {
+      const result = run();
+      s.exec('COMMIT');
+      return result;
+    } catch (error) { s.exec('ROLLBACK'); throw error; }
+  }
+  function bind(p: TeamProject) {
+    const roster = JSON.stringify([p.leader.id, ...p.members.map(m=>m.id).sort()]);
+    if (!store().prepare('INSERT OR IGNORE INTO team_bindings VALUES (?,?,?)').run(p.seriesId!,roster,p.id).changes)
+      throw new SyncError(409,'这组成员已经绑定，请在原团队开始下一轮。');
+  }
+  function bound(id:string, binding:string) {
+    return typeof binding === 'string' && !!store().prepare('SELECT 1 FROM team_bindings WHERE id=? AND project=?').get(binding,id);
+  }
   async function create(d: TeamDraft) {
     if (!uuid.test(d?.id)) fail('无效的项目编号。');
     const signature = createHash('sha256').update(JSON.stringify(d)).digest('hex');
-    const p = createProject(d, await provider.tasks());
-    const s = store();
-    s.prepare('INSERT OR IGNORE INTO teams VALUES (?,?,?,?,?,?)').run(p.id, 1, p.updatedAt, 1, signature, JSON.stringify(p));
-    if (s.prepare('SELECT signature FROM teams WHERE id=?').get(p.id)?.signature !== signature)
-      throw new SyncError(409, '此项目编号已使用。');
-    return load(p.id);
+    const tasks = await provider.tasks();
+    return transaction(() => {
+      const s = store();
+      const existing = s.prepare('SELECT signature FROM teams WHERE id=?').get(d.id);
+      if (existing) {
+        if (existing.signature !== signature) throw new SyncError(409, '此项目编号已使用。');
+        return load(d.id);
+      }
+      let prior: TeamProject | undefined;
+      if (d.previous !== undefined) {
+        const ref = d.previous;
+        if (!ref || !uuid.test(ref.id) || !bound(ref.id,ref.bindingId)) throw new SyncError(409,'该团队已解绑或已有新一轮，请刷新。');
+        prior = load(ref.id);
+        if (prior.revision !== ref.revision || prior.seriesId !== ref.bindingId) throw new SyncError(409,'团队状态已变化，请刷新。');
+        if (!['verified','cancelled','delivered'].includes(prior.stage)) fail('本轮仍在进行，请先完成或停止。');
+      }
+      const p = createProject(d,tasks,prior);
+      s.prepare('INSERT INTO teams VALUES (?,?,?,?,?,?)').run(p.id,1,p.updatedAt,Number(active(p)),signature,JSON.stringify(p));
+      if (prior) s.prepare('UPDATE team_bindings SET project=? WHERE id=?').run(p.id,p.seriesId!);
+      else if (p.seriesId) bind(p);
+      return load(p.id);
+    });
   }
   function update(id: string, revision: number, c: TeamChange) {
-    const p = load(id);
-    if (revision !== p.revision) throw new SyncError(409, '项目已更新，请刷新后核对。');
-    change(p, c);
-    return save(p);
+    return transaction(() => {
+      const p = load(id);
+      if (revision !== p.revision) throw new SyncError(409, '项目已更新，请刷新后核对。');
+      if (c.action === 'bind') {
+        p.seriesId = randomUUID();
+        bind(p);
+      } else if (c.action === 'unbind') {
+        if (!bound(id,c.bindingId)) throw new SyncError(409,'绑定已变化，请刷新。');
+        store().prepare('DELETE FROM team_bindings WHERE id=? AND project=?').run(c.bindingId,id);
+      } else change(p,c);
+      return save(p);
+    });
+  }
+  function list() {
+    if (!db && !existsSync(file)) return [];
+    // Long-lived teams remain accessible even after more than 100 later one-off projects.
+    const rows = store().prepare(`SELECT t.data,b.id AS binding FROM teams t LEFT JOIN team_bindings b ON t.id=b.project
+      WHERE b.id IS NOT NULL OR t.active=1 OR t.id IN (SELECT id FROM teams ORDER BY updated DESC LIMIT 100)
+      ORDER BY t.updated DESC`).all();
+    return rows.map(row=>({ ...JSON.parse(String(row.data)) as TeamProject, bindingId: row.binding ?? undefined }));
   }
   // Re-read after every network wait. A pause, cancellation, or another dispatcher may have won.
   function modify(id: string, jobId: string, apply: (p: TeamProject, j: TeamJob) => void) {
@@ -297,8 +358,7 @@ export function createTeamProjects(file: string, provider: Provider, interval = 
     const path = /^\/api\/v2\/(?:delegations\/)?teams(?:\/([a-f\d-]+))?$/.exec(url.pathname);
     if (!path || url.search) throw new SyncError(404, '未识别的协作操作。');
     if (request.method === 'GET' && !path[1]) {
-      const rows = !db && !existsSync(file) ? [] : store().prepare('SELECT data FROM teams ORDER BY active DESC, updated DESC LIMIT 100').all();
-      return { coordination: 1, projects: rows.map(r => JSON.parse(String(r.data))) };
+      return { coordination: 1, bindings: true, projects: list() };
     }
     if (request.method !== 'POST' || request.headers.origin !== origin || request.headers['x-agent-lookout-action'] !== 'board-delegation'
       || (request.headers['sec-fetch-site'] && request.headers['sec-fetch-site'] !== 'same-origin')
@@ -313,5 +373,5 @@ export function createTeamProjects(file: string, provider: Provider, interval = 
       throw error;
     }
   }
-  return { handle, create, update, tick, load, close() { closed = true; clearInterval(timer); db?.close(); } };
+  return { handle, create, update, tick, load, list, close() { closed = true; clearInterval(timer); db?.close(); } };
 }

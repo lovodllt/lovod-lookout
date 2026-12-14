@@ -23,14 +23,19 @@ export type TeamProject = {
   title: string; goal: string; notes: string; stage: TeamStage; paused: boolean;
   leader: TeamParticipant; members: TeamParticipant[]; assignments: Record<string, string>;
   rounds: number; budget: number; jobs: TeamJob[]; warning?: string;
+  // seriesId is historical. Only the most recent project in a bound series receives bindingId.
+  seriesId?: string; bindingId?: string;
   policy?: TeamPolicy; round?: number; manualPlan?: boolean; currentTasks?: Record<string,string>;
 };
 export type TeamDraft = {
   id: string; goal: string; title: string; notes: string; leader: string;
   members: { id: string; hint: string; prompt?: string }[]; rounds: number; budget: number;
   policy?: TeamPolicy; assignments?: Record<string,string>;
+  bind?: boolean; previous?: { id: string; bindingId: string; revision: number };
 };
 export type TeamChange =
+  | { action: 'bind' }
+  | { action: 'unbind'; bindingId: string }
   | { action: 'approve'; assignments: Record<string,string>; rounds: number; budget: number; policy?: TeamPolicy; prompts?: Record<string,string> }
   | { action: 'pause' | 'resume' | 'cancel' | 'verify' }
   | { action: 'retry'; job: string }

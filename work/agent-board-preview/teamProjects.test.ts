@@ -379,3 +379,55 @@ test('budget and pause gate escalations; disabled or out-of-range policies canno
   f.host.update(paused.id,paused.revision,{action:'cancel'});
   assert.equal((await f.step()).stage,'cancelled');
 });
+
+test('a bound roster survives completion and restart, switches mode and unbinds without clearing history', async t=>{
+  const f=fixture(t);
+  f.draft.policy=policy;
+  f.draft.bind=true;
+  f.draft.assignments={M1:'核对结果'};
+  f.draft.members[0].prompt='仅看基线';
+  const saved=await f.host.create(f.draft);
+  assert.equal(f.host.list()[0].bindingId,saved.seriesId);
+  const p=approved(f,saved);
+  f.receipt(p.jobs[0],'完成');
+  const report=await f.step(3);
+  f.receipt(report.jobs.at(-1)!,'无异常');
+  const delivered=await f.step();
+  const verified=f.host.update(p.id,delivered.revision,{action:'verify'});
+  const previous={id:p.id,bindingId:p.seriesId!,revision:verified.revision};
+  const next={...f.draft,id:randomUUID(),previous,goal:'讨论不同解释',policy:{...policy,mode:'discuss' as const,maxRounds:2}};
+  const reopened=f.start();t.after(()=>reopened.close());
+  assert.equal(reopened.list()[0].bindingId,previous.bindingId);
+  f.targets[2].deviceOnline=false;
+  await assert.rejects(reopened.create({...next,members:next.members.slice(1)}),/成员/);
+  const again=await reopened.create(next);
+  assert.equal(again.seriesId,p.seriesId);
+  assert.equal(again.members[0].prompt,'仅看基线');
+  assert.equal(again.policy?.mode,'discuss');
+  assert.equal(again.jobs.length,0);
+  assert.equal((await reopened.create(next)).id,next.id);
+  await assert.rejects(reopened.create({...next,id:randomUUID()}),/解绑或已有/);
+  assert.equal(reopened.list().filter(p=>p.bindingId).length,1);
+  assert.equal(reopened.list().find(p=>p.bindingId)?.id,again.id);
+  const cancelled=reopened.update(again.id,again.revision,{action:'cancel'});
+  assert.equal(reopened.list().filter(p=>p.bindingId).length,1);
+  reopened.update(again.id,cancelled.revision,{action:'unbind',bindingId:again.seriesId!});
+  assert.equal(reopened.list().filter(p=>p.bindingId).length,0);
+  assert.equal(reopened.list().length,2);
+  assert.equal(reopened.load(verified.id).jobs.at(-1)?.result,'无异常');
+});
+test('bind is explicit for old projects, identical rosters cannot race or change members',async t=>{
+  const f=fixture(t);
+  const p=await f.plan();
+  assert.equal(f.host.list()[0].bindingId,undefined);
+  const bound=f.host.update(p.id,p.revision,{action:'bind'});
+  assert.ok(bound.seriesId);
+  await assert.rejects(f.host.create({...f.draft,id:randomUUID(),bind:true}),/已经绑定/);
+  assert.equal(f.host.list().length,1);
+  const ref={id:p.id,bindingId:bound.seriesId!,revision:bound.revision};
+  await assert.rejects(f.host.create({...f.draft,id:randomUUID(),previous:ref}),/仍在进行/);
+  const cancelled=f.host.update(p.id,bound.revision,{action:'cancel'});
+  await assert.rejects(f.host.create({...f.draft,id:randomUUID(),members:[...f.draft.members].reverse(),
+    previous:{...ref,revision:cancelled.revision}}),/绑定成员已变化/);
+  assert.equal(f.host.list().length,1);
+});

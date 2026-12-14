@@ -20,6 +20,7 @@ import {
 import { limitTimeline, parseTimelineBytes } from './timelineBudget.ts';
 import { compactQuotas } from './quotaSnapshot.ts';
 import { createDelegations } from './delegations.ts';
+import { defaultProjectRoot } from './teamWorkspace.ts';
 import { createTeamProjects } from './teamProjects.ts';
 import { createSessionMeta, readSessionPatch, sessionMetaId } from './sessionMeta.ts';
 import { lookoutBuild } from './buildInfo.mjs';
@@ -417,6 +418,7 @@ async function serve(request: IncomingMessage, response: ServerResponse, viewHos
 }
 
 const teams = createTeamProjects(join(dirname(storage), 'teams-hub.sqlite'), {
+  projectRoot: defaultProjectRoot(),
   tasks: () => aggregate().tasks,
   exchange(id, query, body) {
     const { device, native } = splitId(id);

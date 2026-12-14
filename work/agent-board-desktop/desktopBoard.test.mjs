@@ -356,7 +356,7 @@ test('a desktop project is bound to its pairing and survives a restart with an o
   const start = () => openDesktopBoard('http://127.0.0.1:1', () => pair, async url => {
     assert.ok(url.endsWith('/api/v2/snapshot'));
     return Response.json({ tasks, tools:[], devices:[], capabilities:{delegations:true} });
-  }, { stateDirectory:dir });
+  }, { stateDirectory:dir, projectRoot:join(dir,'projects') });
   let board = await start();
   t.after(async () => { board.close(); await rm(dir, { recursive:true, force:true }); });
   // The restarted Electron window has a new connection pool. Do not reuse the old listener's sockets.

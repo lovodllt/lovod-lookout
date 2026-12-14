@@ -24,6 +24,7 @@ import { antigravityLaunchModels, createSessionLaunches, SessionLaunchError } fr
 import { readModelSelection } from './sessionModel.ts';
 import { prepareSnapshot, sendJsonGet } from './httpJson.ts';
 import { createDelegations } from './delegations.ts';
+import { defaultProjectRoot } from './teamWorkspace.ts';
 import { createTeamProjects } from './teamProjects.ts';
 import { createSessionMeta, readSessionPatch, sessionMetaId } from './sessionMeta.ts';
 import { requestTask, SESSION_LAUNCH_BODY_LIMIT, SESSION_LAUNCH_HEADER, sessionLaunchRoute, SyncError } from './syncProtocol.ts';
@@ -486,6 +487,7 @@ const server = createServer(async (request, response) => {
   }
 });
 const teams = createTeamProjects(join(dirname(process.env.BOARD_INTERVENTION_DB || fileURLToPath(new URL('../../logs/messages.sqlite', import.meta.url))), 'teams-local.sqlite'), {
+  projectRoot: defaultProjectRoot(),
   tasks: () => (snapshot?.tasks ?? []).map(t => ({ ...t, id: 'local|' + t.id })),
   exchange(id, query, body) {
     const address = server.address();

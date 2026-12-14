@@ -40,6 +40,7 @@ await Promise.all([
   cp(join(web, 'public/board-192.png'), join(destination, 'board-192.png')),
   cp(join(web, 'dist'), join(destination, 'work/agent-board-web/dist'), { recursive: true }),
   cp(join(backend, 'node_modules/ws'), join(workers, 'node_modules/ws'), { recursive: true }),
+  cp(join(backend, 'team.mjs'), join(workers, 'team.mjs')),
   cp(join(backend, 'statuslineQuotaBridge.mjs'), join(workers, 'statuslineQuotaBridge.mjs')),
   cp(join(root, 'work/agent-lookout/LICENSE'), join(destination, 'AGENT-LOOKOUT-LICENSE')),
 ]);

@@ -4,6 +4,7 @@ export type TeamParticipant = {
 };
 export type TeamPolicy = {
   mode: 'execute' | 'discuss';
+  unlimited?: boolean;
   maxRounds: number;
   interventions: number;
   quietMinutes: number;
@@ -11,12 +12,12 @@ export type TeamPolicy = {
 };
 export type Trigger = 'question' | 'dispute' | 'blocked' | 'progress' | 'failure' | 'quiet';
 export type TeamJob = {
-  id: string; kind: 'plan' | 'work' | 'ask' | 'followup' | 'summary' | 'consult' | 'moderate';
+  id: string; kind: 'plan' | 'work' | 'ask' | 'followup' | 'summary' | 'consult' | 'moderate' | 'notice';
   from: string; to: string; text: string;
   state: 'ready' | 'sending' | 'queued' | 'processing' | 'done' | 'blocked';
   createdAt: number; sentAt?: number; finishedAt?: number; result?: string; note?: string;
   manual?: boolean; tokens?: number; canRetry?: boolean;
-  round?: number; trigger?: Trigger; related?: string; activityAt?: number;
+  round?: number; requestKey?: string; trigger?: Trigger; related?: string; activityAt?: number;
 };
 export type TeamProject = {
   id: string; revision: number; createdAt: number; updatedAt: number;
@@ -24,7 +25,7 @@ export type TeamProject = {
   leader: TeamParticipant; members: TeamParticipant[]; assignments: Record<string, string>;
   rounds: number; budget: number; jobs: TeamJob[]; warning?: string;
   // seriesId is historical. Only the most recent project in a bound series receives bindingId.
-  seriesId?: string; bindingId?: string;
+  seriesId?: string; bindingId?: string; workspaceKey?: string; workspace?: string; workspaceError?: boolean;
   policy?: TeamPolicy; round?: number; manualPlan?: boolean; currentTasks?: Record<string,string>;
 };
 export type TeamDraft = {
@@ -42,3 +43,9 @@ export type TeamChange =
   | { action: 'record'; job: string; result: string }
   | { action: 'budget'; budget: number };
 export type TeamScope = 'desktop' | 'board';
+
+export type WorkspaceInfo = {
+  root:string; run:string; maxBytes:number;
+  files: {name:string; bytes:number; updatedAt:number}[];
+  members: {key:string;sessionId:string;device:string;tool:string;title:string;role:string}[];
+};

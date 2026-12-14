@@ -9,6 +9,7 @@
     "start": "node --experimental-transform-types server.ts",
     "sync:hub": "node --experimental-transform-types syncHub.ts",
     "sync:agent": "node --experimental-transform-types syncAgent.ts",
+    "team": "node team.mjs",
     "test": "node --experimental-transform-types --test *.test.ts"
   },
   "dependencies": {

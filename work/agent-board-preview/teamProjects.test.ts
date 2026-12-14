@@ -1,6 +1,10 @@
+import { createServer } from "node:http";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, linkSync, symlinkSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
@@ -430,4 +434,180 @@ test('bind is explicit for old projects, identical rosters cannot race or change
   await assert.rejects(f.host.create({...f.draft,id:randomUUID(),members:[...f.draft.members].reverse(),
     previous:{...ref,revision:cancelled.revision}}),/绑定成员已变化/);
   assert.equal(f.host.list().length,1);
+});
+
+const flexible = { mode:'execute' as const, unlimited:true, maxRounds:1, interventions:0, quietMinutes:0, progress:false };
+async function startShared(f:ReturnType<typeof fixture>, discuss=false) {
+  const p=await f.host.create({...f.draft,bind:true,assignments:{M1:'Windows 验证',M2:'复核结果'},
+    members:f.draft.members.map((m,i)=>({...m,prompt:i===0?'只给第一位的附言':''}))});
+  assert.equal(p.stage,'review');
+  assert.equal(f.sent.length,0);
+  return f.host.update(p.id,p.revision,{action:'approve',assignments:p.assignments,
+    rounds:0,budget:0,policy:{...flexible,mode:discuss?'discuss':'execute'}});
+}
+
+test('a bound team shares files across restarts and rounds without copying private instructions',async t=>{
+  const f=fixture(t);
+  const p=await startShared(f);
+  const dir=p.workspace!;
+  assert.match(p.jobs[0].text,/复核结果/);
+  assert.match(p.jobs[0].text,/linux\|antigravity-cli:three/);
+  assert.ok(!p.jobs[1].text.includes('只给第一位的附言'));
+  const run=join(dir,'runs',p.id);
+  const info=f.host.workspace.describe(p);
+  assert.equal(info.root,dir);
+  assert.equal(info.run,run);
+  assert.equal(info.members[1].sessionId,f.draft.members[0].id);
+  assert.ok(!JSON.stringify(info).includes('只给第一位的附言'));
+  f.receipt(p.jobs[0],JSON.stringify({team:'publish',name:'验证.md',text:'可复用',result:'已上传'}));
+  f.receipt(p.jobs[1],JSON.stringify({team:'list'}));
+  let current=await f.step(2);
+  assert.equal(current.jobs.at(-1)?.kind,'followup');
+  f.receipt(current.jobs.at(-1)!,JSON.stringify({team:'read',name:'验证.md'}));
+  current=await f.step(2);
+  assert.match(current.jobs.at(-1)!.text,/可复用/);
+  f.receipt(current.jobs.at(-1)!,'已复核');
+  current=await f.step(2);
+  assert.equal(current.stage,'summary');
+  f.receipt(current.jobs.at(-1)!,'两端通过');
+  current=await f.step(2);
+  assert.equal(current.stage,'delivered');
+  for (const file of ['PROJECT.md','members.json','results.jsonl','status.json']) {
+    const text=readFileSync(join(run,file),'utf8');
+    assert.equal(text,f.host.workspace.index(current,file));
+    assert.ok(!text.includes('只给第一位的附言'));
+  }
+  assert.match(readFileSync(join(run,'PROJECT.md'),'utf8'),/两端通过/);
+  const next=await f.host.create({...f.draft,id:randomUUID(),previous:{id:p.id,bindingId:p.seriesId!,revision:current.revision},assignments:{M1:'新任务'}});
+  assert.equal(next.workspace,dir);
+  assert.equal(f.host.workspace.read(next,'验证.md').toString(),'可复用');
+  assert.notEqual(next.id,p.id);
+  assert.doesNotMatch(f.host.workspace.index(next,'PROJECT.md'),/两端通过/);
+  const sent=f.sent.length;
+  f.reopen();
+  assert.equal(f.load().stage,'delivered');
+  await f.step(2);
+  assert.equal(f.sent.length,sent);
+  assert.equal(readFileSync(join(dir,'shared','验证.md'),'utf8'),'可复用');
+});
+
+test('workspace refuses traversal, hard links, symlinks, conflicting writes and oversized assets',async t=>{
+  const f=fixture(t);
+  const p=await startShared(f);
+  const w=f.host.workspace;
+  const content=Buffer.from('v1');
+  for (const bad of ['../x.txt','../shared/x.md','c:\\xx.txt','AGENTS.md','run.exe','a/b.txt','.env','AUX.txt']) {
+    assert.throws(()=>w.put(p,bad,content));
+    assert.throws(()=>w.read(p,bad));
+  }
+  assert.throws(()=>w.index(p,'__proto__'));
+  assert.throws(()=>w.put(p,'large.txt',Buffer.alloc(4194305)));
+  const one=w.put(p,'交付说明.md',content);
+  assert.deepEqual(w.put(p,'交付说明.md',content),one);
+  assert.throws(()=>w.put(p,'交付说明.md',Buffer.from('v2')),/同名/);
+  const path=join(p.workspace!,'shared','link.txt');
+  const hidden=join(p.workspace!,'secret.txt');
+  writeFileSync(hidden,'outside');
+  for (const link of [linkSync,symlinkSync]) {
+    link(hidden,path);
+    assert.throws(()=>w.read(p,'link.txt'));
+    assert.throws(()=>w.put(p,'link.txt',content));
+    assert.deepEqual(w.describe(p).files.map(item=>item.name),['交付说明.md']);
+    unlinkSync(path);
+  }
+  assert.equal(readFileSync(hidden,'utf8'),'outside');
+  f.receipt(p.jobs[0],JSON.stringify({team:'publish',name:'交付说明.md',text:'v2'}));
+  const blocked=await f.step(2);
+  assert.equal(blocked.jobs[0].state,'blocked');
+  assert.equal(blocked.stage,'running');
+  assert.equal(w.read(p,'交付说明.md').toString(),'v1');
+});
+
+test('flexible consultation has no count ceiling, ignores standby and stops immediate repeats',async t=>{
+  const f=fixture(t);
+  let p=await startShared(f);
+  f.receipt(p.jobs[1],'已交付');
+  let current=p.jobs[0];
+  for (const ask of ['M2','L']) {
+    for (let i=0;i<4;i++) {
+      f.receipt(current,JSON.stringify({ask,question:'问题 '+i}));
+      p=await f.step(2);
+      const question=p.jobs.at(-1)!;
+      assert.equal(question.kind,ask==='L'?'consult':'ask');
+      f.receipt(question,'答复 '+i);
+      p=await f.step(2);
+      current=p.jobs.at(-1)!;
+      assert.equal(current.kind,'followup');
+    }
+  }
+  f.receipt(current,JSON.stringify({ask:'L',question:'问题 3'}));
+  p=await f.step(2);
+  assert.match(p.jobs.at(-2)!.note!,/重复/);
+  assert.equal(p.stage,'summary');
+  assert.equal(f.sent.some(s=>s.id===f.draft.members[2].id),false);
+});
+
+test('discussion may continue past the old maximum and notices do not cause reply loops',async t=>{
+  const f=fixture(t);
+  let p=await startShared(f,true);
+  f.receipt(p.jobs[0],JSON.stringify({team:'broadcast',text:'新证据',result:'见资料'}));
+  f.receipt(p.jobs[1],'已完成');
+  p=await f.step(2);
+  const notice=p.jobs.at(-1)!;
+  assert.equal(notice.kind,'notice');
+  assert.equal(notice.to,'M2');
+  f.receipt(notice,JSON.stringify({team:'broadcast',text:'禁止递归'}));
+  p=await f.step(2);
+  for (let round=2;round<6;round++) {
+    assert.equal(p.jobs.at(-1)!.kind,'moderate');
+    f.receipt(p.jobs.at(-1)!,JSON.stringify({next:[{member:'M1',task:'验证观点 '+round}]}));
+    p=await f.step(2);
+    assert.equal(p.round,round);
+    f.receipt(p.jobs.at(-1)!,'结果 '+round);
+    p=await f.step(2);
+  }
+  f.receipt(p.jobs.at(-1)!,'完成讨论');
+  p=await f.step(2);
+  assert.equal(p.stage,'delivered');
+  assert.equal(p.jobs.filter(j=>j.kind==='notice').length,1);
+});
+
+test('HTTP and the local CLI share one project, require write headers and never overwrite a destination',async t=>{
+  const f=fixture(t);
+  const p=await f.host.create({...f.draft,assignments:{M1:'测试'}});
+  const server=createServer(async(req,res)=>{
+    try {
+      const origin='http://'+req.headers.host;
+      const data=await f.host.handle(req,new URL(req.url!,origin),origin);
+      res.end(JSON.stringify(data));
+    } catch(e) {
+      res.statusCode=(e as {status:number}).status || 500;
+      res.end(JSON.stringify({error:(e as Error).message}));
+    }
+  });
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const port=String((server.address() as {port:number}).port);
+  const url='http://127.0.0.1:'+port+'/api/v2/delegations/teams/'+p.id+'/workspace';
+  const cli=async(...args:string[])=>(await promisify(execFile)(process.execPath,[fileURLToPath(new URL('team.mjs',import.meta.url)),...args],
+    {env:{...process.env,BOARD_TEAM_PORT:port,BOARD_TEAM_SCOPE:'board'}})).stdout;
+  assert.equal((await fetch(url,{method:'POST',body:'{}'})).status,403);
+  assert.equal((await fetch(url,{method:'POST',headers:{Origin:'http://127.0.0.1:'+port,'X-Agent-Lookout-Action':'board-delegation','Content-Type':'application/json'},
+    body:JSON.stringify({name:'bad.txt',base64:'x'})})).status,400);
+  assert.equal(JSON.parse(await cli('list'))[0].id,p.id);
+  assert.equal(JSON.parse(await cli(p.id,'status')).stage,'等待批准');
+  assert.match(await cli(p.id,'members'),/codex:two/);
+  assert.match(await cli(p.id,'project'),/核对状态/);
+  const file=join(p.workspace!,'example.txt');
+  const dest=join(p.workspace!,'example-copy.txt');
+  writeFileSync(file,'跨端验证');
+  const result=JSON.parse(await cli(p.id,'push',file,'验证.txt'));
+  const get=await (await fetch(url+'?file='+encodeURIComponent('验证.txt'))).json();
+  assert.equal(result.sha256,get.sha256);
+  assert.equal(JSON.parse(await cli(p.id,'files'))[0].name,'验证.txt');
+  assert.equal(await cli(p.id,'read','验证.txt'),'跨端验证');
+  await cli(p.id,'pull','验证.txt',dest);
+  assert.equal(readFileSync(dest,'utf8'),'跨端验证');
+  await assert.rejects(cli(p.id,'pull','验证.txt',dest),/EEXIST/);
+  assert.equal(f.sent.length,0);
 });

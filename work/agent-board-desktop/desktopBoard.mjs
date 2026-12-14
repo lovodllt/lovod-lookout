@@ -7,6 +7,7 @@ import { extname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { readSyncSnapshot, snapshotTimesHeader, SyncResponseError, syncFailureMessage } from './snapshotFetch.mjs';
+import { defaultProjectRoot } from '../agent-board-preview/teamWorkspace.ts';
 import { createTeamProjects } from '../agent-board-preview/teamProjects.ts';
 import { requestTask, SyncError } from '../agent-board-preview/syncProtocol.ts';
 import { sendJsonGet } from '../agent-board-preview/httpJson.ts';
@@ -109,7 +110,7 @@ async function rememberPort(file, port) {
   }
 }
 
-export async function openDesktopBoard(collector, paired, request = fetch, { hub, frontend, stateDirectory, requestTimeout = 20_000 } = {}) {
+export async function openDesktopBoard(collector, paired, request = fetch, { hub, frontend, stateDirectory, projectRoot = defaultProjectRoot(), requestTimeout = 20_000 } = {}) {
   let origin;
   let state;
   let localTeams;
@@ -127,6 +128,7 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
       if (current?.id !== connection.id || current?.origin !== connection.origin) throw new SyncError(409, '配对已变化。');
     }
     localTeams = createTeamProjects(join(stateDirectory, 'teams-' + key + '.sqlite'), {
+      projectRoot,
       async tasks() {
         ensureBound();
         const synced = refresh(connection);

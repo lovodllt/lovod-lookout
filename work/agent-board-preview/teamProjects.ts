@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import type { IncomingMessage } from 'node:http';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { limitedBytes, SyncError, type BoardReply } from './syncProtocol.ts';
-import { TeamInputError, assignmentsOf, budgetIssue, complete, notifyLeader, planning, work } from './teamFlow.ts';
+import { projectWorkspace, workspaceId } from './teamWorkspace.ts';
+import { type TeamTool, TeamInputError, assignmentsOf, budgetIssue, complete, notifyLeader, planning, work } from './teamFlow.ts';
 import type { TeamChange, TeamDraft, TeamJob, TeamParticipant, TeamPolicy, TeamProject } from './teamTypes.ts';
 import type { ConversationEntry, Task } from './types.ts';
 
@@ -12,6 +13,7 @@ type Target = Partial<Pick<Task,'updatedAt' | 'stage' | 'current' | 'lastMessage
   deviceName?: string; deviceOnline?: boolean; deviceReconnecting?: boolean; deviceDataStale?: boolean;
 };
 type Provider = {
+  projectRoot?: string;
   tasks: () => Target[] | Promise<Target[]>;
   exchange: (id: string, query: string, body?: string) => Promise<BoardReply>;
 };
@@ -28,26 +30,28 @@ function field(value: unknown, max: number, required = false) {
     fail('请检查必填项和文本长度。');
   return value.trim();
 }
-function limits(rounds: number, budget: number) {
+function limits(rounds: number, budget: number, unlimited = false) {
+  if (unlimited) rounds = 0; // Older clients still expect the legacy fields.
   if (![0, 1, 2].includes(rounds) || !Number.isSafeInteger(budget) || budget < 0 || budget > 10_000_000)
     fail('请选择 0 到 2 次咨询，Token 预算须为非负整数，最多一千万。');
   return { rounds, budget };
 }
 function validatePolicy(input?: TeamPolicy): TeamPolicy | undefined {
   if (input === undefined) return;
-  if (!input || !['execute','discuss'].includes(input.mode) || typeof input.progress !== 'boolean'
+  if (input?.unlimited === true) input = {...input,maxRounds:1,interventions:0};
+  if (!input || (input.unlimited !== undefined && typeof input.unlimited !== 'boolean') || !['execute','discuss'].includes(input.mode) || typeof input.progress !== 'boolean'
     || !Number.isSafeInteger(input.maxRounds) || input.maxRounds < 1 || input.maxRounds > 8
     || !Number.isSafeInteger(input.interventions) || input.interventions < 0 || input.interventions > 8
     || ![0,5,15,30,60].includes(input.quietMinutes)) fail('请核对讨论轮数、领导者介入次数和提醒间隔。');
   const { mode, maxRounds, interventions, quietMinutes, progress } = input;
-  return { mode, maxRounds: mode === 'discuss' ? maxRounds : 1, interventions, quietMinutes, progress };
+  return { mode, unlimited:input.unlimited === true || undefined, maxRounds: mode === 'discuss' ? maxRounds : 1, interventions, quietMinutes, progress };
 }
 
 const online = (t?: Target) => t && !t.meta?.archived && t.deviceOnline !== false && !t.deviceReconnecting && !t.deviceDataStale;
 const trusted = (t: Target) => (t.tool === 'codex' && ['CLI','桌面端','IDE 扩展','Codex 客户端'].includes(t.surface))
   || (t.tool === 'gemini' && t.surface === 'Antigravity CLI');
 
-function createProject(d: TeamDraft, tasks: Target[], previous?: TeamProject): TeamProject {
+function createProject(d: TeamDraft, tasks: Target[], root:string, previous?: TeamProject): TeamProject {
   const seen = new Set<string>();
   function participant(id: string, key: string, hint = '', prompt = ''): TeamParticipant {
     const t = tasks.find(t => t.id === id);
@@ -70,11 +74,13 @@ function createProject(d: TeamDraft, tasks: Target[], previous?: TeamProject): T
   const goal = field(d.goal, 1400, true);
   const now = Date.now();
   const p: TeamProject = { id: d.id, title: field(d.title, 80) || goal.split('\n')[0].slice(0, 50), goal, notes: field(d.notes, 1100),
-    revision: 1, createdAt: now, updatedAt: now, stage: 'planning', paused: false, ...limits(d.rounds, d.budget),
+    revision: 1, createdAt: now, updatedAt: now, stage: 'planning', paused: false, ...limits(d.rounds, d.budget,d.policy?.unlimited),
     leader: participant(d.leader, 'L'), members: d.members.map((m,i) => participant(m?.id, 'M' + (i+1), m?.hint, m?.prompt)),
     policy: validatePolicy(d.policy),
     assignments: {}, jobs: [] };
   if (d.bind || previous) p.seriesId = previous?.seriesId ?? randomUUID();
+  p.workspaceKey = previous ? workspaceId(previous) : (p.seriesId ?? randomUUID());
+  p.workspace = join(root,p.workspaceKey);
   if (d.assignments !== undefined) {
     p.assignments = assignmentsOf(p,d.assignments);
     p.manualPlan = true;
@@ -88,7 +94,8 @@ function change(p: TeamProject, c: TeamChange) {
   if (c.action === 'cancel') { p.stage = 'cancelled'; p.paused = false; return; }
   if (c.action === 'verify' && p.stage === 'delivered') { p.stage = 'verified'; return; }
   if (c.action === 'approve' && p.stage === 'review') {
-    Object.assign(p, limits(c.rounds, c.budget));
+    if (p.workspaceError) fail('无法创建共享目录，请先检查目录权限。');
+    Object.assign(p, limits(c.rounds, c.budget,c.policy?.unlimited));
     if (p.policy && !c.policy) fail('请使用新版看板核对领导者介入规则。');
     p.policy = validatePolicy(c.policy);
     p.assignments = assignmentsOf(p, c.assignments);
@@ -127,7 +134,7 @@ function block(j: TeamJob, note: string, canRetry = false) {
   j.note = note;
   j.canRetry = canRetry;
 }
-function acceptReceipt(p: TeamProject, j: TeamJob, receipt: Receipt | undefined, page?: Page) {
+function acceptReceipt(p: TeamProject, j: TeamJob, receipt: Receipt | undefined, tool:TeamTool, page?: Page) {
   if (!receipt || receipt.id !== j.id) {
     if (Date.now() - j.sentAt! > 120_000) block(j, '没有找到本次回执，请核对原会话。系统不会重发。');
     else j.note = '等待核对回执，不会重复投递。';
@@ -152,7 +159,7 @@ function acceptReceipt(p: TeamProject, j: TeamJob, receipt: Receipt | undefined,
     const usage = page?.turnUsage;
     if (usage && usage.turnId === turn && [usage.input, usage.output].every(n => Number.isSafeInteger(n) && n >= 0))
       j.tokens = usage.input + usage.output;
-    complete(p, j, answer.text);
+    complete(p, j, answer.text, false, tool);
     return;
   }
   if (receipt.state === 'queued' || receipt.state === 'processing') {
@@ -163,6 +170,31 @@ function acceptReceipt(p: TeamProject, j: TeamJob, receipt: Receipt | undefined,
 }
 
 export function createTeamProjects(file: string, provider: Provider, interval = 4000) {
+  const root = provider.projectRoot ?? join(dirname(file),'projects');
+  const workspace = projectWorkspace(root);
+  const tool:TeamTool = (p,command,value) => {
+    if (command === 'list') {
+      const info = workspace.describe(p);
+      return JSON.stringify({ files:info.files.map(f=>f.name), stage:p.stage,
+        members:info.members.map(m=>[m.key,m.role.slice(0,90),p.jobs.findLast(j=>j.to===m.key)?.state]) });
+    }
+    const name = field(value.name,120,true);
+    if (!/\.(md|txt|json|csv|log)$/i.test(name)) fail('仅支持共享文本。');
+    if (command === 'read') {
+      const page=Number(value.page ?? 1);
+      if (!Number.isSafeInteger(page) || page<1) fail('请检查页码。');
+      const text=workspace.read(p,name).toString('utf8');
+      const pages=Math.max(1,Math.ceil(text.length/1400));
+      return '第 '+page+' / '+pages+' 页\n'+text.slice((page-1)*1400,page*1400);
+    }
+    workspace.put(p,name,Buffer.from(field(value.text,5500,true)));
+    return '已发布 ' + name;
+  };
+  function publish(p:TeamProject) {
+    try { p.workspace = workspace.publish(p); delete p.workspaceError; }
+    catch { p.workspaceError=true; delete p.workspace; }
+    return p;
+  }
   let db: DatabaseSync | undefined;
   let busy = false;
   let closed = false;
@@ -180,7 +212,9 @@ export function createTeamProjects(file: string, provider: Provider, interval = 
   function load(id: string) {
     const record = store().prepare('SELECT data FROM teams WHERE id=?').get(id);
     if (!record) throw new SyncError(404, '没有找到协作项目。');
-    return JSON.parse(String(record.data)) as TeamProject;
+    const p = JSON.parse(String(record.data)) as TeamProject;
+    p.workspaceKey ??= workspaceId(p);
+    return publish(p);
   }
   function save(p: TeamProject) {
     const old = p.revision++;
@@ -211,7 +245,7 @@ export function createTeamProjects(file: string, provider: Provider, interval = 
     if (!uuid.test(d?.id)) fail('无效的项目编号。');
     const signature = createHash('sha256').update(JSON.stringify(d)).digest('hex');
     const tasks = await provider.tasks();
-    return transaction(() => {
+    const project = transaction(() => {
       const s = store();
       const existing = s.prepare('SELECT signature FROM teams WHERE id=?').get(d.id);
       if (existing) {
@@ -226,15 +260,16 @@ export function createTeamProjects(file: string, provider: Provider, interval = 
         if (prior.revision !== ref.revision || prior.seriesId !== ref.bindingId) throw new SyncError(409,'团队状态已变化，请刷新。');
         if (!['verified','cancelled','delivered'].includes(prior.stage)) fail('本轮仍在进行，请先完成或停止。');
       }
-      const p = createProject(d,tasks,prior);
+      const p = createProject(d,tasks,root,prior);
       s.prepare('INSERT INTO teams VALUES (?,?,?,?,?,?)').run(p.id,1,p.updatedAt,Number(active(p)),signature,JSON.stringify(p));
       if (prior) s.prepare('UPDATE team_bindings SET project=? WHERE id=?').run(p.id,p.seriesId!);
       else if (p.seriesId) bind(p);
-      return load(p.id);
+      return p;
     });
+    return load(project.id);
   }
   function update(id: string, revision: number, c: TeamChange) {
-    return transaction(() => {
+    const project = transaction(() => {
       const p = load(id);
       if (revision !== p.revision) throw new SyncError(409, '项目已更新，请刷新后核对。');
       if (c.action === 'bind') {
@@ -246,6 +281,7 @@ export function createTeamProjects(file: string, provider: Provider, interval = 
       } else change(p,c);
       return save(p);
     });
+    return publish(project);
   }
   function list() {
     if (!db && !existsSync(file)) return [];
@@ -253,7 +289,7 @@ export function createTeamProjects(file: string, provider: Provider, interval = 
     const rows = store().prepare(`SELECT t.data,b.id AS binding FROM teams t LEFT JOIN team_bindings b ON t.id=b.project
       WHERE b.id IS NOT NULL OR t.active=1 OR t.id IN (SELECT id FROM teams ORDER BY updated DESC LIMIT 100)
       ORDER BY t.updated DESC`).all();
-    return rows.map(row=>({ ...JSON.parse(String(row.data)) as TeamProject, bindingId: row.binding ?? undefined }));
+    return rows.map(row=>publish({ ...JSON.parse(String(row.data)) as TeamProject, bindingId: row.binding as string ?? undefined }));
   }
   // Re-read after every network wait. A pause, cancellation, or another dispatcher may have won.
   function modify(id: string, jobId: string, apply: (p: TeamProject, j: TeamJob) => void) {
@@ -267,7 +303,7 @@ export function createTeamProjects(file: string, provider: Provider, interval = 
     const changed = JSON.stringify(j) !== before;
     if (j.state === 'blocked') notifyLeader(p,j,'failure',j.note ?? '成员任务受阻');
     if (!changed && p.jobs.length === count) return;
-    save(p);
+    publish(save(p));
     return true;
   }
   async function run(p: TeamProject, job: TeamJob, person: TeamParticipant, target?: Target) {
@@ -280,6 +316,7 @@ export function createTeamProjects(file: string, provider: Provider, interval = 
       apply((_,j) => block(j, '会话来源发生变化，无法安全投递。', !j.sentAt));
       return;
     }
+    if (p.workspaceError && job.state === 'ready') return;
     const sending = job.state === 'ready';
     if (sending && budgetIssue(p)) return;
     if (!sending && target.status === 'working' && Date.now() - (checked.get(job.id) ?? 0) < 15000) return;
@@ -305,13 +342,13 @@ export function createTeamProjects(file: string, provider: Provider, interval = 
           j.state = 'sending'; j.sentAt = Date.now(); j.note = undefined;
         })) return;
         const receipt = await exchange('', { requestId: job.id, mode: page.mode, text: job.text });
-        apply((current,j) => acceptReceipt(current, j, receipt));
+        apply((current,j) => acceptReceipt(current, j, receipt, tool));
       } else {
         checked.set(job.id, Date.now());
         let receipt = page.messages?.find(m => m.id === job.id);
         if (!receipt) receipt = (await exchange('?receipt=' + job.id)).receipt;
         apply((current,j) => {
-          acceptReceipt(current, j, receipt, page);
+          acceptReceipt(current, j, receipt, tool, page);
           const minutes = current.policy?.quietMinutes;
           if (!minutes || !j.sentAt || !['processing','queued'].includes(j.state)
             || !receipt || receipt.id !== j.id || !['processing','queued'].includes(receipt.state)
@@ -337,7 +374,7 @@ export function createTeamProjects(file: string, provider: Provider, interval = 
       const jobs = new Set<string>();
       const work: (() => Promise<void>)[] = [];
       for (const row of rows) {
-        const p = JSON.parse(String(row.data)) as TeamProject;
+        const p = publish(JSON.parse(String(row.data)) as TeamProject);
         const occupied = new Set<string>();
         for (const j of p.jobs) {
           if (j.state === 'done' || occupied.has(j.to)) continue;
@@ -353,25 +390,43 @@ export function createTeamProjects(file: string, provider: Provider, interval = 
       await Promise.all([next(), next(), next()]);
     } finally { busy = false; }
   }
+  // Materialize existing projects on upgrade, without advancing them or contacting a session.
+  if (existsSync(file)) {
+    try { list(); } catch { console.warn('共享目录等待下次刷新。'); }
+  }
   const timer = interval ? setInterval(() => void tick().catch(() => console.warn('协作项目暂时无法刷新')), interval).unref() : undefined;
   async function handle(request: IncomingMessage, url: URL, origin: string) {
-    const path = /^\/api\/v2\/(?:delegations\/)?teams(?:\/([a-f\d-]+))?$/.exec(url.pathname);
-    if (!path || url.search) throw new SyncError(404, '未识别的协作操作。');
+    const path = /^\/api\/v2\/(?:delegations\/)?teams(?:\/([a-f\d-]+)(\/workspace)?)?$/.exec(url.pathname);
+    if (!path || (url.search && (!path[2] || request.method !== 'GET'))) throw new SyncError(404,'未识别的协作操作。');
     if (request.method === 'GET' && !path[1]) {
-      return { coordination: 1, bindings: true, projects: list() };
+      return { coordination:1, bindings:true, sharedWorkspace:true, projects:list() };
+    }
+    if (request.method === 'GET' && path[2]) {
+      const p=load(path[1]);
+      const index=url.searchParams.get('index');
+      if (index!==null) return {text:workspace.index(p,index)};
+      const name=url.searchParams.get('file');
+      return name === null ? workspace.describe(p) : workspace.download(p,name);
     }
     if (request.method !== 'POST' || request.headers.origin !== origin || request.headers['x-agent-lookout-action'] !== 'board-delegation'
       || (request.headers['sec-fetch-site'] && request.headers['sec-fetch-site'] !== 'same-origin')
       || !/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] ?? '')) throw new SyncError(403, '请在看板内操作。');
-    const raw = await limitedBytes(request.iterator({ destroyOnReturn: false }), 98304);
+    const raw = await limitedBytes(request.iterator({ destroyOnReturn: false }), path[2] ? 6*1024*1024 : 98304);
     let body;
     try { body = JSON.parse(raw.toString('utf8')); } catch { fail('无效的项目内容。'); }
     if (!body || typeof body !== 'object' || Array.isArray(body)) fail('无效的项目内容。');
+    if (path[2]) {
+      if (typeof body.name !== 'string' || typeof body.base64 !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(body.base64))
+        fail('请提供文件名和文件内容。');
+      const bytes=Buffer.from(body.base64,'base64');
+      if (bytes.toString('base64')!==body.base64) fail('文件编码无效。');
+      return workspace.put(load(path[1]),body.name,bytes);
+    }
     try { return path[1] ? update(path[1], body.revision, body) : await create(body); }
     catch (error) {
       if (error instanceof TeamInputError) fail(error.message);
       throw error;
     }
   }
-  return { handle, create, update, tick, load, list, close() { closed = true; clearInterval(timer); db?.close(); } };
+  return { handle, create, update, tick, load, list, workspace, close() { closed = true; clearInterval(timer); db?.close(); } };
 }

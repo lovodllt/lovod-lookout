@@ -23,7 +23,7 @@ def tracked(repo: Path, folder: str) -> list[Path]:
 def source_files() -> list[Path]:
     backend = [
         path for path in tracked(ROOT, "work/agent-board-preview")
-        if path.parent == BACKEND and (path.suffix == ".ts" or path.name in {"statuslineQuotaBridge.mjs", "buildInfo.mjs"})
+        if path.parent == BACKEND and (path.suffix == ".ts" or path.name in {"statuslineQuotaBridge.mjs", "buildInfo.mjs", "team.mjs"})
         and not path.name.endswith(".test.ts")
     ]
     if BACKEND / "syncAgent.ts" not in backend:

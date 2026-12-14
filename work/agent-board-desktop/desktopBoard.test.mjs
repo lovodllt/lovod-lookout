@@ -359,12 +359,14 @@ test('a desktop project is bound to its pairing and survives a restart with an o
   }, { stateDirectory:dir });
   let board = await start();
   t.after(async () => { board.close(); await rm(dir, { recursive:true, force:true }); });
-  const post = (path, body) => fetch(board.origin + '/api/v2/teams' + path, {
+  // The restarted Electron window has a new connection pool. Do not reuse the old listener's sockets.
+  const client = (url, options) => fetch(url, { ...options, headers: { ...options?.headers, Connection:'close' } });
+  const post = (path, body) => client(board.origin + '/api/v2/teams' + path, {
     method:'POST', headers:{ Origin:board.origin, 'Content-Type':'application/json', 'X-Agent-Lookout-Action':'board-delegation' },
     body:JSON.stringify(body),
   });
-  const read = async () => (await (await fetch(board.origin + '/api/v2/teams')).json()).projects;
-  const info = await (await fetch(board.origin + '/api/v2/snapshot')).json();
+  const read = async () => (await (await client(board.origin + '/api/v2/teams')).json()).projects;
+  const info = await (await client(board.origin + '/api/v2/snapshot')).json();
   assert.equal(info.capabilities.localTeams,true);
   assert.equal(info.capabilities.teams,false);
   const draft = { id:crypto.randomUUID(), title:'项目', goal:'联调', notes:'', rounds:1, budget:0,
@@ -378,4 +380,11 @@ test('a desktop project is bound to its pairing and survives a restart with an o
   pair = original;
   board = await start();
   assert.equal((await read())[0].id,draft.id);
+  const manual = { ...draft, id:crypto.randomUUID(), assignments:{ M1:'独立验证' },
+    members:[{id:'pc|codex:two',prompt:'只检查 Android'}],
+    policy:{mode:'discuss',maxRounds:2,interventions:1,quietMinutes:15,progress:false} };
+  const review = await (await post('',manual)).json();
+  assert.equal(review.stage,'review');
+  assert.equal(review.jobs.length,0);
+  assert.equal(review.members[0].prompt,'只检查 Android');
 });

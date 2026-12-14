@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import { ArrowDown, ArrowUp, ArrowUpRight, ChevronRight, Ellipsis, FileText, ImageIcon, MessageSquareText, Mic, Plus, Square, Workflow, X } from "lucide-react";
 import { capabilityReason, localCodex, outgoingHandoffs } from "../logic/delegation";
+import { LeaderTeams } from "./TeamProjects";
 import { HandoffLink, SessionHandoffs, type HandoffContext } from "./SessionHandoffs";
 import { archiveSessionImage, cancelQueuedMessage, checkSessionReceipt, MessageRequestError, readEarlierMessages, selectSessionModel, selectSessionServiceTier, sendSessionMessage, steerQueuedMessage, useSessionMessages } from "../api";
-import { ANDROID, loadBoardImage } from "../boardTransport";
+import { loadBoardImage } from "../boardTransport";
 import { useSessionDraft } from "../sessionDraft";
 import { dictation, dictationError, type DictationStatus } from "../dictation";
 import { duration, TOOL_META } from "../format";
@@ -731,6 +732,8 @@ export function SessionIntervention({ task, connected, readOnly, messageLimit, v
           if (Date.now() - pickerSettledAt.current > 300) setOpen(false);
         }}>
         <div className="chat-history">
+          {handoffs && <LeaderTeams leader={task} collab={handoffs.collab} tasks={handoffs.tasks} draft={draft}
+            open={t=>{ if (t.id !== task.id) { setOpen(false); handoffs.openTask(t); } }} />}
           <div className="chat-scroll" ref={scroller} tabIndex={0} aria-label="最近对话" onScroll={event => {
             const list = event.currentTarget;
             follow.current = list.scrollHeight - list.scrollTop - list.clientHeight <= 56;

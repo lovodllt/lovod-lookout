@@ -106,6 +106,7 @@ export function DelegateModal({ tasks, from, collab, devices, onClose, onSaved }
   const [method, setMethod] = useState<"leader" | "manual" | "cards">(teams.scopes.length && !teams.manual ? "leader" : "cards");
   const automatic = method !== "cards";
   const manual = method === "manual";
+  const [bind, setBind] = useState(true);
   const [policy, setPolicy] = useState(defaultPolicy);
   const [prompts, setPrompts] = useState<Record<string,string>>({});
   const editPrompt = (id: string, value: string) => setPrompts(prev => ({ ...prev, [id]: value }));
@@ -174,7 +175,7 @@ export function DelegateModal({ tasks, from, collab, devices, onClose, onSaved }
       setBusy(true);
       setError("");
       const fields = { title, goal: instruction, notes, leader: qualifiedId(sourceTask), rounds, budget: Number(budget),
-        policy, assignments: manual ? Object.fromEntries(dest.map((t,i) => ["M"+(i+1), focus[t.id]?.trim() ?? ""])) : undefined,
+        bind:teams.bindings(scope) && bind, policy, assignments: manual ? Object.fromEntries(dest.map((t,i) => ["M"+(i+1), focus[t.id]?.trim() ?? ""])) : undefined,
         members: dest.map(t => ({ id: qualifiedId(t), hint: manual ? "" : hints[t.id] ?? "", prompt: prompts[t.id]?.trim() ?? "" })) };
       const signature = scope + JSON.stringify(fields);
       const id = requests.current.get(signature) ?? crypto.randomUUID();
@@ -248,6 +249,11 @@ export function DelegateModal({ tasks, from, collab, devices, onClose, onSaved }
         <button type="button" disabled={busy} aria-pressed={!automatic} onClick={() => setMethod("cards")}>独立协作单</button>
       </div>}
       {DEMO && <span className="api-note">本机演示，使用模拟回执，不会发送真实消息。</span>}
+      {automatic && teams.bindings(scope) && <div className="team-binding-choice">
+        <label className="team-progress-option"><input type="checkbox" checked={bind} disabled={busy}
+          onChange={e => setBind(e.target.checked)} />长期绑定团队</label>
+        <span className="api-note">保留领导者、成员和补充提示。可在领导者会话中查看进度、切换执行或讨论并发起下一轮，直到手动解绑。</span>
+      </div>}
       {automatic && <TeamMode policy={policy} setPolicy={setPolicy} />}
       {!automatic && <span className="api-note">每人一张协作单，逐个确认发送，可手动转交给只读会话。</span>}
       <button type="button" disabled={busy} className="pick-link" onClick={() => setStep("source")}>

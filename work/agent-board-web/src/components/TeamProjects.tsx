@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ArrowUpRight, Check, ChevronDown, CirclePause, Clock3, ListChecks, MessagesSquare, NotebookText, Play, Plus, RotateCcw, Users, Workflow } from "lucide-react";
+import { ArrowUpRight, Link2, Unlink, MessageSquareText, Check, ChevronDown, CirclePause, Clock3, ListChecks, MessagesSquare, NotebookText, Play, Plus, RotateCcw, Users, Workflow } from "lucide-react";
 import { DEMO, changeTeam, createTeam } from "../api";
 import { ago, clock, dayLabel, TOOL_META } from "../format";
 import { qualifiedId, sessionCode, sessionSearch } from "../logic/delegation";
@@ -24,12 +24,12 @@ function usage(jobs: TeamJob[]) {
   return { used:completed.reduce((n,j) => n + (j.tokens ?? 0),0), unknown:completed.some(j => j.tokens == null) };
 }
 
-function ProjectCard({ p, tasks, now, open, expanded, toggle, refresh, shared, enhanced }: {
-  p: Project; tasks: Map<string, Task>; now: number; open: (t:Task) => void; expanded:boolean; toggle:()=>void;
-  refresh:()=>void; shared:boolean; enhanced:boolean;
+function ProjectCard({ p, tasks, now, open, expanded, toggle, refresh, shared, enhanced, bindings, inChat, draft }: {
+  p: Project; tasks: Map<string, Task>; now: number; open: (t:Task,chat?:boolean) => void; expanded:boolean; toggle:()=>void;
+  refresh:()=>void; shared:boolean; enhanced:boolean; bindings:boolean; inChat?:boolean; draft?:string;
 }) {
   const [tab,setTab] = useState<"work"|"log"|"notes">("work");
-  const [dialog,setDialog] = useState<"review"|"cancel"|"budget"|"record"|"repeat"|"retry">();
+  const [dialog,setDialog] = useState<"bind"|"unbind"|"review"|"cancel"|"budget"|"record"|"repeat"|"retry">();
   const [selected,setSelected] = useState<TeamJob>();
   const [text,setText] = useState("");
   const [fields,setFields] = useState<Record<string,string>>({});
@@ -37,6 +37,7 @@ function ProjectCard({ p, tasks, now, open, expanded, toggle, refresh, shared, e
   const [budget,setBudget] = useState("");
   const [policy,setPolicy] = useState(p.policy ?? defaultPolicy);
   const [prompts,setPrompts] = useState<Record<string,string>>({});
+  const [manual,setManual] = useState(false);
   const [rounds,setRounds] = useState(2);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
@@ -63,7 +64,8 @@ function ProjectCard({ p, tasks, now, open, expanded, toggle, refresh, shared, e
   const address = (key:string) => key === "L" ? "领导者" : key === "user" ? "你" : key === "team" ? "全体成员" : key;
   function show(mode: NonNullable<typeof dialog>, j?: TeamJob) {
     setDialog(mode); setSelected(j); setError(""); setText(""); setNotes(p.notes); setFields(p.assignments);
-    setPolicy(p.policy ?? defaultPolicy);
+    setPolicy(p.policy ?? defaultPolicy); setManual(!!p.manualPlan);
+    if (mode === "repeat") { setNotes(""); setText(""); }
     setPrompts(Object.fromEntries(p.members.map(m => [m.key,m.prompt ?? ""])));
     setBudget(String(p.budget || "")); setRounds(p.rounds); revision.current = p.revision;
   }
@@ -73,7 +75,8 @@ function ProjectCard({ p, tasks, now, open, expanded, toggle, refresh, shared, e
     try {
       if (change === "repeat") {
         const fields = { title:"", leader:p.leader.id, goal:text, notes, rounds, budget:Number(budget),
-          policy: enhanced ? policy : undefined, assignments:p.manualPlan ? p.assignments : undefined,
+          policy: enhanced ? policy : undefined, assignments:manual ? p.assignments : undefined,
+          previous:p.bindingId ? {id:p.id,bindingId:p.bindingId,revision:revision.current} : undefined,
           members:p.members.map(m => ({id:m.id, hint:m.hint, prompt:prompts[m.key]})) };
         const key = JSON.stringify(fields);
         if (request.current.key !== key) request.current = { key, id:crypto.randomUUID() };
@@ -107,11 +110,20 @@ function ProjectCard({ p, tasks, now, open, expanded, toggle, refresh, shared, e
   return <article className="team-card" data-stage={p.stage}>
     <button className="team-title" onClick={toggle} aria-expanded={expanded}>
       <span className="team-symbol"><Workflow size={20}/></span>
-      <span className="team-heading"><strong>{p.title}</strong><small>{p.policy?.mode === "discuss" ? "讨论" : "执行"} · {p.manualPlan ? "手动分工" : "领导者分工"} · {DEMO ? "演示" : hosting(p.scope,shared)} · {p.leader.title} · {p.members.length} 位成员</small></span>
+      <span className="team-heading"><strong>{p.bindingId && <Link2 className="team-pin" size={15} aria-label="长期绑定" />}{p.title}</strong><small>{p.policy?.mode === "discuss" ? "讨论" : "执行"} · {p.manualPlan ? "手动分工" : "领导者分工"} · {DEMO ? "演示" : hosting(p.scope,shared)} · {p.leader.title} · {p.members.length} 位成员</small></span>
       <span className="team-badge" data-attention={blocked || capped || p.stage==="review" || p.stage==="delivered"}>{state}</span>
       <ChevronDown size={16} />
     </button>
     {expanded && <div className="team-content">
+      {bindings && <div className="team-binding-bar">
+        <span><Link2 size={15}/>{p.bindingId ? "长期团队" : p.seriesId ? "历史轮次" : "单次项目"}</span>
+        {!inChat && tasks.has(p.leader.id) && <button type="button" title="打开领导者会话" aria-label="打开领导者会话"
+          onClick={()=>open(tasks.get(p.leader.id)!,true)}><MessageSquareText size={16}/>领导者</button>}
+        {p.bindingId && !active && p.stage!=="review" && <button type="button" className="team-primary" onClick={()=>show("repeat")}><Plus size={15}/>新一轮</button>}
+        <button type="button" className="desk-icon" title={p.bindingId ? "解除团队绑定" : "绑定为长期团队"}
+          aria-label={p.bindingId ? "解除团队绑定" : "绑定为长期团队"} onClick={()=>show(p.bindingId ? "unbind" : "bind")}>
+          {p.bindingId ? <Unlink size={16}/> : <Link2 size={16}/>}</button>
+      </div>}
       {p.title !== p.goal && <p className="team-goal">{p.goal}</p>}
       <div className="team-stats">
         <span><ListChecks size={14}/> {p.stage === "review" || p.stage === "planning" ? "尚未派单" : "交付 " + done + " / " + assigned.length}</span>
@@ -169,22 +181,29 @@ function ProjectCard({ p, tasks, now, open, expanded, toggle, refresh, shared, e
           {!capped && <button onClick={() => show("budget")}>调整预算</button>}</>}
         {p.stage === "delivered" && <button className="team-primary" disabled={busy} onClick={() => void act({action:"verify"})}><Check size={14}/>验收通过</button>}
         {p.stage!=="verified" && p.stage!=="cancelled" && <button disabled={busy} onClick={() => show("cancel")}>停止项目</button>}
-        {!active && p.stage!=="review" && <button onClick={() => show("repeat")}><RotateCcw size={14}/>原班成员再开一轮</button>}
+        {!p.bindingId && !active && p.stage!=="review" && <button onClick={() => show("repeat")}><RotateCcw size={14}/>原班成员再开一轮</button>}
       </div>
       {!dialog && error && <p className="c-failed" role="alert">{error}</p>}
     </div>}
-    {dialog && <Modal title={{review:"审核分工",repeat:"原班成员再开一轮",cancel:"停止项目",retry:"重新发送",record:"补录结果",budget:"调整预算"}[dialog]}
+    {dialog && <Modal title={{bind:"绑定为长期团队",unbind:"解除团队绑定",review:"审核分工",repeat:p.bindingId ? "团队新一轮" : "原班成员再开一轮",cancel:"停止项目",retry:"重新发送",record:"补录结果",budget:"调整预算"}[dialog]}
       className="delegate-modal team-dialog" onClose={() => { if (!busy) {setDialog(undefined);setError("");} }}>
       <form className="api-form" onSubmit={e => {
         e.preventDefault();
         if (disabled) return;
-        if (dialog === "review") void act({action:"approve",assignments:fields,rounds,budget:Number(budget),policy:enhanced ? policy : undefined,prompts:enhanced ? prompts : undefined});
+        if (dialog === "bind") void act({action:"bind"});
+        else if (dialog === "unbind" && p.bindingId) void act({action:"unbind",bindingId:p.bindingId});
+        else if (dialog === "review") void act({action:"approve",assignments:fields,rounds,budget:Number(budget),policy:enhanced ? policy : undefined,prompts:enhanced ? prompts : undefined});
         else if (dialog === "repeat") void act("repeat");
         else if (dialog === "record" && selected) void act({action:"record",job:selected.id,result:text});
         else if (dialog === "retry" && selected) void act({action:"retry",job:selected.id});
         else if (dialog === "budget") void act({action:"budget",budget:Number(budget)});
         else if (dialog === "cancel") void act({action:"cancel"});
       }}>
+        {(dialog==="bind" || dialog==="unbind") && <>
+          <strong>{p.leader.title} · {p.members.length} 位成员</strong>
+          <p>{dialog==="bind" ? "保留团队和补充提示，今后可从领导者会话发起执行或讨论。不会发送消息。" :
+            "停止复用这组成员。保留历史和正在进行的任务，解绑不会停止当前项目。"}</p>
+        </>}
         {dialog==="review" && <>
           <strong>{p.goal}</strong>
           {p.notes && <p className="api-note">{p.notes}</p>}
@@ -204,11 +223,17 @@ function ProjectCard({ p, tasks, now, open, expanded, toggle, refresh, shared, e
         </>}
         {dialog==="repeat" && <>
           <strong>领导者 · {p.leader.title}</strong>
+          {p.bindingId && <div className="team-switch" role="group" aria-label="下一轮分工方式">
+            <button type="button" aria-pressed={!manual} onClick={()=>setManual(false)}>领导者重新分工</button>
+            <button type="button" aria-pressed={manual} disabled={!assigned.length} onClick={()=>setManual(true)}>沿用分工并审核</button>
+          </div>}
           {enhanced && <TeamMode policy={policy} setPolicy={setPolicy} />}
           {p.members.map(m => <span key={m.key}>{m.key} · {m.title} · {m.device} · #{m.id.slice(-7)}</span>)}
           <label className="api-field">新目标<textarea required maxLength={1400} value={text} onChange={e => setText(e.target.value)}/></label>
+          {draft?.trim() && <button className="pick-link" type="button" disabled={draft.trim().length>1400}
+            onClick={()=>setText(draft.trim())}>使用当前聊天草稿{draft.trim().length>1400 && "（请先缩短至 1400 字）"}</button>}
           <label className="api-field">共享资料<textarea maxLength={1100} value={notes} onChange={e => setNotes(e.target.value)}/></label>
-          <span className="api-note">保留分工参考与补充提示，另建项目并重新审批，不带旧的交流记录。</span>
+          <span className="api-note">保留成员和补充提示，不附上次的共享资料和交流记录。{manual ? "先审核，批准后才投递。" : "只向领导者发送规划请求，成员任务仍需你批准。"}</span>
         </>}
         {(dialog==="review" || dialog==="repeat") && <TeamLimits policy={enhanced ? policy : undefined} setPolicy={setPolicy} rounds={rounds} setRounds={setRounds} budget={budget} setBudget={setBudget}/>}
         {dialog==="review" && <span className="api-note">{DEMO ? "仅演示，使用模拟回执。" : "批准后自动投递。"}参与成员 {count} 位，成员咨询最多 {rounds} 次。
@@ -223,7 +248,7 @@ function ProjectCard({ p, tasks, now, open, expanded, toggle, refresh, shared, e
         {disabled && !busy && <p className="c-failed">项目状态已更新，请关闭后重新核对。</p>}
         {error && <p className="c-failed" role="alert">{error}</p>}
         <div className="api-actions"><button type="submit" className="api-primary" disabled={disabled || (dialog==="review" && !count)}>
-          {busy ? "处理中…" : {review:DEMO ? "模拟批准" : policy.mode === "discuss" ? "批准并讨论" : "批准并执行",repeat:p.manualPlan ? "保存并审核分工" : "请领导者拟定分工",cancel:"确认停止",budget:"保存预算",record:"确认补录",retry:"确认重发"}[dialog]}
+          {busy ? "处理中…" : {bind:"确认绑定",unbind:"确认解绑",review:DEMO ? "模拟批准" : policy.mode === "discuss" ? "批准并讨论" : "批准并执行",repeat:manual ? "保存并审核分工" : "请领导者拟定分工",cancel:"确认停止",budget:"保存预算",record:"确认补录",retry:"确认重发"}[dialog]}
         </button></div>
       </form>
     </Modal>}
@@ -244,9 +269,9 @@ export function TeamProjects({ collab, tasks, now, open, search, create }: {
   const current = chosen === "" ? "" : visible.some(p=>p.id===chosen) ? chosen : visible[0]?.id;
   return <div className="team-list">
     {error && <p className="c-failed" role="alert">协作项目读取失败，请刷新核对。</p>}
-    {visible.map(p => <ProjectCard key={p.scope+p.id} p={p} tasks={byId} now={now}
+    {visible.slice().sort((a,b)=>Number(!!b.bindingId)-Number(!!a.bindingId)).map(p => <ProjectCard key={p.scope+p.id} p={p} tasks={byId} now={now}
       expanded={p.id===current} toggle={() => setChosen(p.id===current?"":p.id)} open={open}
-      enhanced={collab.teams.supports(p.scope)} refresh={refresh} shared={scopes.includes("desktop") || tasks.some(t => !!t.deviceId)}/>)}
+      bindings={collab.teams.bindings(p.scope)} enhanced={collab.teams.supports(p.scope)} refresh={refresh} shared={scopes.includes("desktop") || tasks.some(t => !!t.deviceId)}/>)}
     {!visible.length && !error && <div className="collab-empty team-empty">
       <Workflow size={30}/>
       <h2>{loading ? "正在同步…" : search ? "没有匹配的项目" : "创建协作项目"}</h2>
@@ -254,4 +279,40 @@ export function TeamProjects({ collab, tasks, now, open, search, create }: {
         <button className="team-primary" onClick={create}><Plus size={16}/>新建协作项目</button></>}
     </div>}
   </div>;
+}
+
+/** The leader's ordinary chat remains private unless the user explicitly creates a team round. */
+export function LeaderTeams({ leader, collab, tasks, draft, open }: {
+  leader:Task; collab:Collaboration; tasks:Task[]; draft?:string; open:(task:Task) => void;
+}) {
+  const [visible,setVisible] = useState(false);
+  const [selected,setSelected] = useState<string>();
+  const { projects, refresh, supports, bindings, scopes } = collab.teams;
+  const linked = projects.filter(p => p.bindingId && p.leader.id === qualifiedId(leader));
+  const current = linked.find(p=>p.bindingId === selected) || linked[0];
+  if (!current) return null;
+  const members = Object.keys(current.assignments);
+  const done = members.filter(key => {
+    const personal = current.jobs.filter(j => j.to === key && (j.kind === "work" || j.kind === "followup"));
+    return personal.at(-1)?.state === "done" && !current.jobs.some(j=>j.from===key && j.state!=="done");
+  });
+  const blocked = current.jobs.some(j=>j.state==="blocked");
+  const status = current.paused ? "暂停" : blocked ? "需处理" : stages[current.stage];
+  const byId = new Map(tasks.map(t=>[qualifiedId(t),t]));
+  return <>
+    <button type="button" className="leader-strip" onClick={() => {setVisible(true);refresh();}} aria-label="查看团队进度" aria-haspopup="dialog">
+      <Users size={16}/><strong>{linked.length>1 ? linked.length+" 个团队" : "团队"}</strong>
+      <span>{current.title}</span><b>{status}{current.stage==="running" && " "+done.length+"/"+members.length}</b>
+      <ChevronDown size={15}/>
+    </button>
+    {visible && <Modal title="团队进度" className="leader-dialog" icon={<Users size={16}/>} onClose={()=>setVisible(false)}>
+      <div className="team-list">
+        <small>普通聊天只发给领导者。点“新一轮”可沿用团队，执行和讨论都需重新审核分工。</small>
+        {linked.map(p=><ProjectCard key={p.scope+p.id} p={p} tasks={byId} now={Date.now()} open={t=>{setVisible(false);open(t);}}
+          expanded={current.id===p.id && selected!==""} toggle={()=>setSelected(current.id===p.id && selected!=="" ? "" : p.bindingId)} refresh={refresh}
+          shared={scopes.includes("desktop") || !!leader.deviceId} enhanced={supports(p.scope)} bindings={bindings(p.scope)}
+          draft={draft} inChat />)}
+      </div>
+    </Modal>}
+  </>;
 }

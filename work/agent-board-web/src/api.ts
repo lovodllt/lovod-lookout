@@ -322,9 +322,9 @@ export type DelegationAction = "dispatch" | "check" | "deliver" | "verify" | "re
 const collaborationPath = "/api/v2/delegations";
 const teamsPath = (scope: TeamScope) => scope === "desktop" ? "/api/v2/teams" : collaborationPath + "/teams";
 export function useTeamList(scope: TeamScope, enabled: boolean) {
-  const read = useMemo(() => detailReader<{ projects: TeamProject[]; coordination?: number }>(boardFetch), []);
+  const read = useMemo(() => detailReader<{ projects: TeamProject[]; coordination?: number; bindings?:boolean }>(boardFetch), []);
   const path = teamsPath(scope);
-  return usePoll(enabled ? path : null, async signal => DEMO ? { projects:(await import("./logic/demoTeams")).demoTeams(), coordination:1 } : read(path, withTimeout(12_000, signal)), 5000);
+  return usePoll(enabled ? path : null, async signal => DEMO ? { projects:(await import("./logic/demoTeams")).demoTeams(), coordination:1, bindings:true } : read(path, withTimeout(12_000, signal)), 5000);
 }
 export const createTeam = async (scope: TeamScope, draft: TeamDraft) =>
   DEMO ? (await import("./logic/demoTeams")).previewProject(draft) : sendJson<TeamProject>(teamsPath(scope), "POST", "board-delegation", draft);

@@ -10,8 +10,18 @@ export function demoTeams(): TeamProject[] {
 }
 function save(p: TeamProject) {
   p.updatedAt = Date.now();
-  localStorage.setItem(storageKey, JSON.stringify([p,...demoTeams().filter(item => item.id !== p.id)].slice(0,12)));
+  let unbound = 0;
+  const rows = demoTeams().filter(item=>item.id !== p.id).map(item =>
+    p.bindingId && p.bindingId === item.bindingId ? { ...item, bindingId:undefined } : item);
+  localStorage.setItem(storageKey, JSON.stringify([p,...rows.filter(item=>item.bindingId || ++unbound <= 12)]));
   return p;
+}
+function rosterKey(p: TeamProject) {
+  return JSON.stringify([p.leader.id,...p.members.map(m=>m.id).sort()]);
+}
+function bindPreview(p:TeamProject) {
+  if (demoTeams().some(t=>t.bindingId && rosterKey(t)===rosterKey(p))) throw new Error("这组成员已绑定，请从领导者会话发起下一轮。");
+  p.bindingId = p.seriesId = crypto.randomUUID();
 }
 export function previewProject(d: TeamDraft) {
   const tasks = demoSnapshot().tasks;
@@ -23,6 +33,11 @@ export function previewProject(d: TeamDraft) {
   const p: TeamProject = { id:d.id, title:d.title || d.goal.slice(0,50), goal:d.goal, notes:d.notes, leader:participant(d.leader,"L"),
     members:d.members.map((m,i) => participant(m.id,"M"+(i+1),m.hint,m.prompt)), createdAt:Date.now(), updatedAt:Date.now(),
     stage:"review", paused:false, budget:d.budget, rounds:d.rounds, policy:d.policy, assignments:{}, jobs:[], revision:1 };
+  if (d.previous) {
+    const old = demoTeams().find(t=>t.id === d.previous?.id && t.bindingId === d.previous.bindingId);
+    if (!old || old.revision !== d.previous.revision || rosterKey(old)!==rosterKey(p)) throw new Error("请刷新后核对团队。");
+    p.bindingId = p.seriesId = old.bindingId;
+  } else if (d.bind) bindPreview(p);
   if (d.assignments) { p.assignments=assignmentsOf(p,d.assignments); p.manualPlan=true; }
   else {
     const plan = planning(p);
@@ -36,7 +51,9 @@ export function changePreview(p: TeamProject, c: TeamChange) {
   const item = demoTeams().find(row => row.id === p.id);
   if (!item || p.revision !== item.revision) throw new Error("演示项目已变化，请刷新。");
   item.revision++;
-  if (c.action === "approve" && item.stage === "review") {
+  if (c.action === "bind") bindPreview(item);
+  else if (c.action === "unbind" && item.bindingId === c.bindingId) item.bindingId = undefined;
+  else if (c.action === "approve" && item.stage === "review") {
     item.policy = c.policy;
     item.assignments = assignmentsOf(item,c.assignments);
     item.budget=c.budget; item.rounds=c.rounds; item.round=1; item.stage="running";

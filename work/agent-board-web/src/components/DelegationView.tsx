@@ -175,7 +175,7 @@ export function DelegationCard({ item, tasks, titleOf, now, onOpen, act, compact
 }
 
 export function DelegationView({ collab, tasks, now, open, onCreate, showApprovals, onApprovals, readOnly, initialFilter, search }: {
-  initialFilter: DelegationFilter; collab: Collaboration; tasks: Task[]; now: number; open: (task: Task) => void; onCreate: () => void;
+  initialFilter: DelegationFilter; collab: Collaboration; tasks: Task[]; now: number; open: (task: Task, chat?: boolean) => void; onCreate: () => void;
   showApprovals: boolean; onApprovals: (show: boolean) => void; readOnly: boolean; search: string;
 }) {
   const [filter, setFilter] = useState<DelegationFilter>(initialFilter);

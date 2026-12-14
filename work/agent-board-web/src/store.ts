@@ -24,6 +24,7 @@ export function useDelegations(enabled: boolean, active: boolean, capabilities?:
   const [manual, setManual] = useState(false);
   const teams = {
     scopes, manual, setManual,
+    bindings: (scope: TeamScope) => DEMO || (scope === "desktop" ? desktop : board).data?.bindings === true,
     supports: (scope: TeamScope) => DEMO || (scope === "desktop" ? desktop : board).data?.coordination === 1,
     refresh() { desktop.retry(); board.retry(); },
     error: desktop.error || board.error, loading: desktop.loading || board.loading,

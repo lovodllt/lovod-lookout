@@ -93,3 +93,11 @@ test("returning a result keeps the current draft and skips duplicate or rejected
   assert.doesNotMatch(combined, /无效结果/);
   assert.equal(leaderDraft(combined, [row, other]), combined);
 });
+
+test("manual extra instructions survive a single member selection and stay with the target", () => {
+  const one = memberInstruction("检查结果", "", [], "  只核对显存  ");
+  const two = memberInstruction("检查结果", "独立复测", [{ role: "user", text: "附上证据" }], "只测吞吐");
+  assert.match(one, /补充提示\n只核对显存$/);
+  assert.doesNotMatch(two, /显存/);
+  assert.match(two, /独立复测[\s\S]*只测吞吐[\s\S]*附上证据/);
+});

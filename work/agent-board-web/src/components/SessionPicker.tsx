@@ -125,10 +125,11 @@ export function sessionName(t: Task) {
   return [titleOf(t), t.deviceName, TOOL_META[t.tool].name, t.surface, sessionCode(t)].filter(Boolean).join(" · ");
 }
 
-export function SessionPicker({ tasks, source, choosingSource, exclude, selected, recent, library, onPick, onSource, onCancel, onLaunch }: {
+export function SessionPicker({ tasks, source, choosingSource, exclude, selected, recent, library, onPick, onSource, onCancel, onLaunch, memberPrompt, onMemberPrompt }: {
   tasks: Task[]; source?: Task; choosingSource: boolean; exclude: string[]; selected?: string;
   recent: Delegation[]; library: Library; onPick: (task: Task) => void; onSource: () => void;
   onCancel?: () => void; onLaunch?: () => void;
+  memberPrompt?: Record<string,string>; onMemberPrompt?: (id:string, value:string) => void;
 }) {
   const [query, setQuery] = useState("");
   const [device, setDevice] = useState("");
@@ -313,8 +314,12 @@ export function SessionPicker({ tasks, source, choosingSource, exclude, selected
             <ConversationPreview task={task} library={library} words={words} />
           </div>
           <div className="pick-actions">
+            {!choosingSource && onMemberPrompt && <label className="api-field picker-prompt">给此会话的补充提示
+              <textarea key={task.id} rows={2} maxLength={800} value={memberPrompt?.[task.id] ?? ""}
+                placeholder="选填，例如只核对显存，列出测试条件" onChange={e => onMemberPrompt(task.id,e.target.value)} />
+            </label>}
             <span className="api-note">{choosingSource ? !active.canSend ? "领导者需要能通过看板收发消息。" :
-              !checked ? "正在核对会话权限…" : "成员结果会回到此会话，由你确认后发给领导者。" : !active.canSend ?
+              !checked ? "正在核对会话权限…" : "选定后可以手动分工，或交给领导者拟定。" : !active.canSend ?
               "可保存协作单，再复制指令手动转交。" : active.state === "需排队" ? "会话正在工作，发送后可能排队。" : "确认后才会发送指令。"}</span>
             <button type="button" className="pick-next" disabled={choosingSource && (!checked || !active.canSend)}
               onClick={() => onPick(task)}>{choosingSource ? "设为领导者" : "写任务"}<ArrowRight size={16} /></button>

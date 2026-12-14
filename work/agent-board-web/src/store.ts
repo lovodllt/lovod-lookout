@@ -17,13 +17,15 @@ function samples() {
 
 export function useDelegations(enabled: boolean, active: boolean, capabilities?: BoardCapabilities) {
   const scopes: TeamScope[] = [];
-  if (capabilities?.teams) scopes.push("board");
+  if (DEMO || capabilities?.teams) scopes.push("board");
   if (capabilities?.localTeams) scopes.push("desktop");
   const desktop = useTeamList("desktop", active && scopes.includes("desktop"));
   const board = useTeamList("board", active && scopes.includes("board"));
   const [manual, setManual] = useState(false);
   const teams = {
-    scopes, manual, setManual, refresh() { desktop.retry(); board.retry(); },
+    scopes, manual, setManual,
+    supports: (scope: TeamScope) => DEMO || (scope === "desktop" ? desktop : board).data?.coordination === 1,
+    refresh() { desktop.retry(); board.retry(); },
     error: desktop.error || board.error, loading: desktop.loading || board.loading,
     projects: scopes.flatMap(scope => ((scope === "desktop" ? desktop : board).data?.projects ?? [])
       .map(p => ({ ...p, scope }))).sort((a,b) => b.updatedAt - a.updatedAt),

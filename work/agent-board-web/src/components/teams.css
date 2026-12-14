@@ -67,3 +67,38 @@
 @media (max-width: 410px) {
   .team-limits { grid-template-columns: minmax(0,1fr); }
 }
+
+.team-mode { display:grid; gap:7px; min-width:0; }
+.team-switch button { display:flex; align-items:center; justify-content:center; gap:6px; min-height:38px; }
+.team-switch { gap:3px; }
+.team-switch button { padding:8px 4px; line-height:1.4; }
+.team-mode .api-note, .team-progress-option { font-size:12px; line-height:1.6; color:var(--text-2); }
+.team-progress-option { display:flex; align-items:center; gap:8px; min-height:34px; cursor:pointer; }
+.team-progress-option input { flex:none; width:17px; height:17px; accent-color:var(--accent); }
+.team-attention { background:var(--needs-bg); }
+.team-row .team-extra { font-size:12px; color:var(--text-3); }
+.team-review .api-field { font-size:12px; }
+.team-review textarea, .picker-prompt textarea {
+  width:100%; border:1px solid var(--line); background:var(--panel); color:var(--text); font:inherit;
+  border-radius:7px; padding:9px 10px; resize:vertical; line-height:1.5; font-size:13px; font-weight:400;
+}
+.team-review textarea:focus-visible, .picker-prompt textarea:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.team-review .del-preview { margin-bottom:0; }
+.picker-prompt { color:var(--text-2); font-size:12px; font-weight:550; }
+.pick-panel .pick-actions { max-height:55%; overflow-y:auto; }
+.team-log summary b { color:var(--text-3); font-weight:550; }
+@media (max-width:680px) {
+  .team-switch button { font-size:12px; min-height:44px; }
+  .team-review textarea, .picker-prompt textarea { font-size:16px; }
+  .team-progress-option { min-height:44px; }
+  .pick-panel .pick-actions { max-height:62%; }
+}
+.delegate-modal:not(.pick-dialog) > .api-dialog-head { position: sticky; top: 0; z-index: 2; background: var(--panel); }
+.delegate-modal:not(.pick-dialog) > .api-form > .api-actions { position: sticky; bottom: 0; z-index: 1; background: var(--panel); padding-block: 10px; border-top: 1px solid var(--line-2); }
+.team-review .api-field textarea, .team-review > textarea { font-weight: 400; }
+.team-progress-option input { flex: none; }
+.team-dialog .team-review .del-preview { max-height: 38dvh; }
+@media (max-height: 510px) {
+  .delegate-modal:not(.pick-dialog) > .api-dialog-head, .delegate-modal:not(.pick-dialog) > .api-form > .api-actions { position: static; }
+  .pick-panel .pick-actions { max-height: none; }
+}

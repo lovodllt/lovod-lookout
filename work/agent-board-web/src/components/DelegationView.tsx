@@ -51,7 +51,7 @@ function TaskField({ label, text, result }: { label: string; text: string; resul
 
 export function DelegationCard({ item, tasks, titleOf, now, onOpen, act, compact, enabled = false }: {
   item: Delegation; tasks: Map<string, Task>; titleOf: (task: Task) => string; now: number;
-  onOpen: (id: string) => void; act: Collaboration["act"]; compact?: boolean; enabled?: boolean;
+  onOpen: (id: string) => void; act: (...args: Parameters<Collaboration["act"]>) => Promise<Delegation | void>; compact?: boolean; enabled?: boolean;
 }) {
   const [showHistory, setShowHistory] = useState(false);
   const historyId = useId();
@@ -208,7 +208,7 @@ export function DelegationView({ collab, tasks, now, open, onCreate, showApprova
   return <div className="collaboration">
     <header className="desk-head">
       <div><h1>协作</h1>
-        <p>{showProjects ? (teams.scopes.includes("desktop") && !teams.scopes.includes("board") ? "本机托管 · 退出桌面端后暂停" : "领导者规划 · 你批准后执行") : DEMO ? "演示模式，操作仅保存在本机" : readOnly ? "当前入口仅可查看审批线索" : collab.enabled ?
+        <p>{DEMO ? "本机演示 · 使用模拟回执，不会发送真实消息" : showProjects ? (teams.scopes.includes("desktop") && !teams.scopes.includes("board") ? "本机托管 · 退出桌面端后暂停" : "手动或领导者分工 · 批准后执行") : readOnly ? "当前入口仅可查看审批线索" : collab.enabled ?
           "同一同步主机上的设备共享协作单" : "协作接口暂不可用，请检查连接和主机版本"}</p>
       </div>
       <div className="desk-head-actions">

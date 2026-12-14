@@ -70,9 +70,10 @@ export function targetState(task: Task, demo = false, preview?: { reason?: strin
   return task.status === "working" || task.status === "needs-you" ? "需排队" : "可直发";
 }
 
-export function memberInstruction(goal: string, focus: string, entries: ConversationEntry[]) {
+export function memberInstruction(goal: string, focus: string, entries: ConversationEntry[], prompt = "") {
   const assignment = focus.trim();
-  return quotedInstruction(assignment ? goal.trim() + "\n\n你的分工\n" + assignment : goal, entries);
+  const text = [goal.trim(), assignment && "你的分工\n" + assignment, prompt.trim() && "补充提示\n" + prompt.trim()].filter(Boolean).join("\n\n");
+  return quotedInstruction(text, entries);
 }
 
 export function distinctAssignments(focus: string[]) {

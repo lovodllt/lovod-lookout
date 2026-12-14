@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Archive, ArrowLeft, Link2, LogOut, Plus, Settings2, ChevronRight, Pin, RefreshCw, X, Monitor, Moon, Search, Sun, WifiOff, Sparkles, Radar } from "lucide-react";
 import { DEMO, useSnapshot, useTimeline } from "./api";
-import { DelegateModal } from "./components/DelegateModal";
 import { useDelegations } from "./store";
 import { Workspace, WorkspaceNav, useWorkspace } from "./components/Workspace";
 import { hasFailure, pageFromURL, type Page } from "./logic/workspace";
@@ -92,6 +91,19 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const [openedLaunch, setOpenedLaunch] = useState<string>();
   const [page, setPage] = useState(() => pageFromURL(new URLSearchParams(location.search)));
   const [delegate, setDelegate] = useState<{ from?: Task }>();
+  const [DelegateModal, setDelegateModal] = useState<typeof import("./components/DelegateModal").DelegateModal>();
+  useEffect(() => {
+    if (!delegate || DelegateModal) return;
+    let current = true;
+    void import("./components/DelegateModal").then(module => {
+      if (current) setDelegateModal(() => module.DelegateModal);
+    }).catch(() => {
+      if (!current) return;
+      setDelegate(undefined);
+      setFeedback({ message: "协作窗口加载失败，请检查连接后重试" });
+    });
+    return () => { current = false; };
+  }, [delegate, DelegateModal]);
   const [collabSearch, setCollabSearch] = useState("");
   const [showApprovals, setShowApprovals] = useState(false);
   const [reviewOnly, setReviewOnly] = useState(false);
@@ -618,7 +630,8 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
       }} />}
       {devicesOpen && canSeeDevices && <SyncDevices devices={devices ?? []} now={now} hubBuild={data?.hubBuild} syncIssue={syncIssue}
         onClose={() => setDevicesOpen(false)} />}
-      {delegate && <DelegateModal tasks={meta.tasks} from={delegate.from} collab={collab} devices={canLaunch ? available : []}
+      {delegate && !DelegateModal && <div className="desk-feedback" role="status">正在加载协作窗口…</div>}
+      {delegate && DelegateModal && <DelegateModal tasks={meta.tasks} from={delegate.from} collab={collab} devices={canLaunch ? available : []}
         onClose={() => setDelegate(undefined)} onSaved={() => {
         setDelegate(undefined);
         workspace.positions.current.collaboration = 0;

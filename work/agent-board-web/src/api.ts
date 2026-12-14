@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { newDiagnostics, recordSample } from "./logic/workspace";
 import { detailReader, pollDelay } from "./logic/poll";
-import { changePreview, demoTeams, previewProject } from "./logic/demoTeams";
 import { demoSnapshot, demoTimeline } from "./mock";
 import { ANDROID, boardFetch } from "./boardTransport";
 import type { TeamChange, TeamDraft, TeamProject, TeamScope } from "../../agent-board-preview/teamTypes";
@@ -325,12 +324,12 @@ const teamsPath = (scope: TeamScope) => scope === "desktop" ? "/api/v2/teams" : 
 export function useTeamList(scope: TeamScope, enabled: boolean) {
   const read = useMemo(() => detailReader<{ projects: TeamProject[]; coordination?: number }>(boardFetch), []);
   const path = teamsPath(scope);
-  return usePoll(enabled ? path : null, async signal => DEMO ? { projects:demoTeams(), coordination:1 } : read(path, withTimeout(12_000, signal)), 5000);
+  return usePoll(enabled ? path : null, async signal => DEMO ? { projects:(await import("./logic/demoTeams")).demoTeams(), coordination:1 } : read(path, withTimeout(12_000, signal)), 5000);
 }
 export const createTeam = async (scope: TeamScope, draft: TeamDraft) =>
-  DEMO ? previewProject(draft) : sendJson<TeamProject>(teamsPath(scope), "POST", "board-delegation", draft);
+  DEMO ? (await import("./logic/demoTeams")).previewProject(draft) : sendJson<TeamProject>(teamsPath(scope), "POST", "board-delegation", draft);
 export const changeTeam = async (scope: TeamScope, p: TeamProject, change: TeamChange) =>
-  DEMO ? changePreview(p,change) : sendJson<TeamProject>(teamsPath(scope) + "/" + encodeURIComponent(p.id), "POST", "board-delegation", { ...change, revision: p.revision });
+  DEMO ? (await import("./logic/demoTeams")).changePreview(p,change) : sendJson<TeamProject>(teamsPath(scope) + "/" + encodeURIComponent(p.id), "POST", "board-delegation", { ...change, revision: p.revision });
 
 export function useDelegationList(enabled: boolean) {
   const read = useMemo(() => detailReader<{ items: Delegation[] }>(boardFetch), []);
